@@ -29,6 +29,25 @@ func TestWebTransportQUICConfigKeepsIdleSessionsAlive(t *testing.T) {
 	}
 }
 
+func TestWebTransportUDPNetworkMatchesPeerFamily(t *testing.T) {
+	tests := []struct {
+		name string
+		ip   net.IP
+		want string
+	}{
+		{name: "IPv4", ip: net.ParseIP("192.0.2.1"), want: "udp4"},
+		{name: "IPv4-mapped IPv6", ip: net.ParseIP("::ffff:192.0.2.1"), want: "udp4"},
+		{name: "IPv6", ip: net.ParseIP("2001:db8::1"), want: "udp6"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if network := udpNetworkForAddr(&net.UDPAddr{IP: tt.ip}); network != tt.want {
+				t.Fatalf("UDP network = %q, want %q", network, tt.want)
+			}
+		})
+	}
+}
+
 type fakeSession struct{ ctx context.Context }
 
 func (f fakeSession) Context() context.Context { return f.ctx }

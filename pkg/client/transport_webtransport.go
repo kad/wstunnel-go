@@ -281,6 +281,13 @@ func sessionDead(s interface{ Context() context.Context }) bool {
 	return s.Context().Err() != nil
 }
 
+func udpNetworkForAddr(addr *net.UDPAddr) string {
+	if addr.IP.To4() != nil {
+		return "udp4"
+	}
+	return "udp6"
+}
+
 // dialAddrs calls dial for each address addr can be reached at, in order, and
 // returns the first connection that succeeds. These are the pinned server
 // addresses when a full tunnel cached them (the resolver is not consulted), else
@@ -319,7 +326,7 @@ func (w *WebTransportClient) dialMarkedAddr(ctx context.Context, addr string, tl
 	}
 	return w.dialAddrs(ctx, addr, func(remoteAddr *net.UDPAddr) (*quic.Conn, error) {
 		lc := net.ListenConfig{Control: w.client.markControl()}
-		packetConn, err := lc.ListenPacket(ctx, "udp", "")
+		packetConn, err := lc.ListenPacket(ctx, udpNetworkForAddr(remoteAddr), "")
 		if err != nil {
 			return nil, fmt.Errorf("listen for WebTransport client UDP socket: %w", err)
 		}
