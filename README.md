@@ -112,6 +112,31 @@ Use the provided PowerShell scripts in the `packaging/windows` directory to regi
 .\packaging\windows\control.ps1 -Action start
 ```
 
+### macOS LaunchAgent
+
+The `darwin` archive includes LaunchAgent templates for the client and the server in `packaging/launchd`. They run as your user at login and restart the process if it exits. Edit the binary path in the file if needed, then:
+
+```sh
+mkdir -p ~/Library/LaunchAgents ~/.config/wstunnel-go
+cp packaging/launchd/io.github.kad.wstunnel-go.client.plist ~/Library/LaunchAgents/
+# config: ~/.config/wstunnel-go/client.yaml, log: ~/Library/Logs/wstunnel-go-client.log
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.kad.wstunnel-go.client.plist
+```
+
+### FreeBSD and OpenBSD rc Scripts
+
+The `freebsd` and `openbsd` archives include `rc.d` scripts for the client and the server. They are not packaged, so copy the binary to `/usr/local/bin` yourself. Tun mode is not part of these scripts.
+
+```sh
+# FreeBSD: config in /usr/local/etc/wstunnel-go/client.yaml
+install -m 0555 packaging/freebsd/wstunnel_go_client /usr/local/etc/rc.d/
+sysrc wstunnel_go_client_enable=YES && service wstunnel_go_client start
+
+# OpenBSD: config in /etc/wstunnel-go/client.yaml
+install -m 0555 packaging/openbsd/wstunnel_go_client /etc/rc.d/
+rcctl enable wstunnel_go_client && rcctl start wstunnel_go_client
+```
+
 ### Caddy Integration (Server)
 
 `wstunnel-go` can be built into Caddy as an HTTP handler. It serves the WebSocket

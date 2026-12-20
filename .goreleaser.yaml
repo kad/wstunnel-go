@@ -10,42 +10,100 @@ git:
     - "pkg/caddy/*"
 
 builds:
-  - main: ./cmd/wstunnel-go
+  - id: linux
+    main: ./cmd/wstunnel-go
     env:
       - CGO_ENABLED=0
-    goos:
-      - linux
-      - windows
-      - darwin
-    goarch:
-      - amd64
-      - arm64
-      - arm
-    goarm:
-      - "6"
-      - "7"
-    ignore:
-      # 32-bit ARM is only built for Linux (Alpine/armhf, armv7)
-      - goos: windows
-        goarch: arm
-      - goos: darwin
-        goarch: arm
+    goos: [linux]
+    goarch: [amd64, arm64, arm]
+    goarm: ["6", "7"]
+  # 32-bit ARM is only built for Linux (Alpine/armhf, armv7).
+  # One build per OS so each archive can carry its own service files.
+  - id: windows
+    main: ./cmd/wstunnel-go
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+  - id: darwin
+    main: ./cmd/wstunnel-go
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin]
+    goarch: [amd64, arm64]
+  - id: freebsd
+    main: ./cmd/wstunnel-go
+    env:
+      - CGO_ENABLED=0
+    goos: [freebsd]
+    goarch: [amd64, arm64]
+  - id: openbsd
+    main: ./cmd/wstunnel-go
+    env:
+      - CGO_ENABLED=0
+    goos: [openbsd]
+    goarch: [amd64, arm64]
 
 archives:
-  - formats: [tar.gz]
-    # this name template makes the OS and Arch part of the filename.
-    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
-    # use zip for windows archives
-    format_overrides:
-      - goos: windows
-        formats: [zip]
+  # Version, OS and Arch are part of the filename, so downloads don't overwrite each other.
+  # Same stem as the nfpm packages (wstunnel-go_<version>_linux_<arch>.deb etc.); only the
+  # extension (.tar.gz/.zip vs .deb/.rpm/.apk/.pkg.tar.zst) tells them apart.
+  # Each archive ships only the service files for its OS.
+  - id: linux
+    ids: [linux]
+    formats: [tar.gz]
+    name_template: &name "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
     files:
       - README.md
       - LICENSE
       - docs/*.md
-      - packaging/systemd/*.service
-      - packaging/windows/*.ps1
       - packaging/examples/*.yaml
+      - packaging/systemd/*.service
+      - packaging/openrc/*
+      - packaging/caddy/Caddyfile
+  - id: windows
+    ids: [windows]
+    formats: [zip]
+    name_template: *name
+    files:
+      - README.md
+      - LICENSE
+      - docs/*.md
+      - packaging/examples/*.yaml
+      - packaging/windows/*.ps1
+      - packaging/caddy/Caddyfile
+  - id: darwin
+    ids: [darwin]
+    formats: [tar.gz]
+    name_template: *name
+    files:
+      - README.md
+      - LICENSE
+      - docs/*.md
+      - packaging/examples/*.yaml
+      - packaging/launchd/*.plist
+      - packaging/caddy/Caddyfile
+  - id: freebsd
+    ids: [freebsd]
+    formats: [tar.gz]
+    name_template: *name
+    files:
+      - README.md
+      - LICENSE
+      - docs/*.md
+      - packaging/examples/*.yaml
+      - packaging/freebsd/*
+      - packaging/caddy/Caddyfile
+  - id: openbsd
+    ids: [openbsd]
+    formats: [tar.gz]
+    name_template: *name
+    files:
+      - README.md
+      - LICENSE
+      - docs/*.md
+      - packaging/examples/*.yaml
+      - packaging/openbsd/*
       - packaging/caddy/Caddyfile
 
 nfpms:
