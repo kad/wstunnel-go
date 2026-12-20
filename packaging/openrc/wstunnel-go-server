@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# OpenRC service for wstunnel-go server (Alpine).
+# Multi-instance: symlink this script, e.g.
+#   ln -s wstunnel-go-server /etc/init.d/wstunnel-go-server.myname
+#   rc-update add wstunnel-go-server.myname
+# The instance reads /etc/wstunnel-go/myname.yaml.
+
+name="wstunnel-go server ${RC_SVCNAME#wstunnel-go-server.}"
+instance="${RC_SVCNAME#wstunnel-go-server}"
+instance="${instance#.}"
+
+command="/usr/bin/wstunnel-go"
+command_args="--config /etc/wstunnel-go/${instance}.yaml server"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/${RC_SVCNAME}.log"
+error_log="${output_log}"
+supervisor="supervise-daemon"
+respawn_delay=5
+
+depend() {
+	need net
+	after firewall
+}
+
+start_pre() {
+	if [ -z "${instance}" ]; then
+		eerror "Use an instance symlink: wstunnel-go-server.<name>"
+		return 1
+	fi
+	checkpath -f -m 0640 "${output_log}"
+}
