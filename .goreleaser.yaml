@@ -20,11 +20,21 @@ builds:
     goarch:
       - amd64
       - arm64
+      - arm
+    goarm:
+      - "6"
+      - "7"
+    ignore:
+      # 32-bit ARM is only built for Linux (Alpine/armhf, armv7)
+      - goos: windows
+        goarch: arm
+      - goos: darwin
+        goarch: arm
 
 archives:
   - formats: [tar.gz]
     # this name template makes the OS and Arch part of the filename.
-    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
     # use zip for windows archives
     format_overrides:
       - goos: windows
@@ -50,13 +60,55 @@ nfpms:
       - deb
       - rpm
       - apk
+      - archlinux
     contents:
+      # Owned by the package so it is created on install and removed on
+      # uninstall; the systemd units (ReadOnlyPaths) and OpenRC scripts
+      # expect it to exist. Configs may hold secrets, hence no world access.
+      - dst: /etc/wstunnel-go
+        type: dir
+        file_info:
+          mode: 0750
+      - src: ./packaging/examples/*.yaml
+        dst: /usr/share/doc/wstunnel-go/examples/
       - src: ./packaging/systemd/wstunnel-go-client@.service
         dst: /usr/lib/systemd/system/wstunnel-go-client@.service
+        packager: deb
       - src: ./packaging/systemd/wstunnel-go-server@.service
         dst: /usr/lib/systemd/system/wstunnel-go-server@.service
+        packager: deb
       - src: ./packaging/systemd/wstunnel-go-tun-client@.service
         dst: /usr/lib/systemd/system/wstunnel-go-tun-client@.service
+        packager: deb
+      - src: ./packaging/systemd/wstunnel-go-client@.service
+        dst: /usr/lib/systemd/system/wstunnel-go-client@.service
+        packager: rpm
+      - src: ./packaging/systemd/wstunnel-go-client@.service
+        dst: /usr/lib/systemd/system/wstunnel-go-client@.service
+        packager: archlinux
+      - src: ./packaging/systemd/wstunnel-go-server@.service
+        dst: /usr/lib/systemd/system/wstunnel-go-server@.service
+        packager: rpm
+      - src: ./packaging/systemd/wstunnel-go-server@.service
+        dst: /usr/lib/systemd/system/wstunnel-go-server@.service
+        packager: archlinux
+      - src: ./packaging/systemd/wstunnel-go-tun-client@.service
+        dst: /usr/lib/systemd/system/wstunnel-go-tun-client@.service
+        packager: rpm
+      - src: ./packaging/systemd/wstunnel-go-tun-client@.service
+        dst: /usr/lib/systemd/system/wstunnel-go-tun-client@.service
+        packager: archlinux
+      # Alpine uses OpenRC, not systemd
+      - src: ./packaging/openrc/wstunnel-go-client
+        dst: /etc/init.d/wstunnel-go-client
+        file_info:
+          mode: 0755
+        packager: apk
+      - src: ./packaging/openrc/wstunnel-go-server
+        dst: /etc/init.d/wstunnel-go-server
+        file_info:
+          mode: 0755
+        packager: apk
 
 checksum:
   name_template: 'checksums.txt'
