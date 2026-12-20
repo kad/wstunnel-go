@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent for wstunnel-go server (macOS), runs as your user at login.
+  Copy to ~/Library/LaunchAgents/, then:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.kad.wstunnel-go.server.plist
+  Stop and unload it with:
+    launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/io.github.kad.wstunnel-go.server.plist
+  Reads ~/.config/wstunnel-go/server.yaml, logs to ~/Library/Logs/wstunnel-go-server.log.
+  launchd does not expand ~ or $HOME, so the shell below does it.
+  Change /usr/local/bin/wstunnel-go (Homebrew on Apple silicon: /opt/homebrew/bin) to match where you put the binary.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.kad.wstunnel-go.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec /usr/local/bin/wstunnel-go --config "$HOME/.config/wstunnel-go/server.yaml" server &gt;&gt;"$HOME/Library/Logs/wstunnel-go-server.log" 2&gt;&amp;1</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+</dict>
+</plist>

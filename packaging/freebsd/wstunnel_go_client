@@ -1,0 +1,30 @@
+#!/bin/sh
+# rc.d script for wstunnel-go client (FreeBSD).
+# Install as /usr/local/etc/rc.d/wstunnel_go_client (mode 0555), then:
+#   sysrc wstunnel_go_client_enable=YES
+#   service wstunnel_go_client start
+# Reads /usr/local/etc/wstunnel-go/client.yaml unless wstunnel_go_client_config is set.
+# daemon(8) supervises the process and restarts it after 5 seconds if it exits.
+
+# PROVIDE: wstunnel_go_client
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="wstunnel_go_client"
+rcvar="${name}_enable"
+
+load_rc_config $name
+
+: ${wstunnel_go_client_enable:="NO"}
+: ${wstunnel_go_client_config:="/usr/local/etc/wstunnel-go/client.yaml"}
+: ${wstunnel_go_client_log:="/var/log/wstunnel-go-client.log"}
+
+pidfile="/var/run/${name}.pid"
+procname="/usr/sbin/daemon"
+command="/usr/sbin/daemon"
+command_args="-r -R 5 -P ${pidfile} -o ${wstunnel_go_client_log} /usr/local/bin/wstunnel-go --config ${wstunnel_go_client_config} client"
+required_files="${wstunnel_go_client_config}"
+
+run_rc_command "$1"

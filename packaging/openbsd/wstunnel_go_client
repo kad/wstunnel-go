@@ -1,0 +1,19 @@
+#!/bin/ksh
+# rc.d script for wstunnel-go client (OpenBSD).
+# Install as /etc/rc.d/wstunnel_go_client (mode 0555), then:
+#   rcctl enable wstunnel_go_client
+#   rcctl start wstunnel_go_client
+# Reads /etc/wstunnel-go/client.yaml. Change it with:
+#   rcctl set wstunnel_go_client flags "--config /path/to/file.yaml client"
+# The process runs in the background through rc_bg; add a --log-lvl
+# flag before "client" if you need more detail. It is not restarted if it exits.
+
+daemon="/usr/local/bin/wstunnel-go"
+daemon_flags="--config /etc/wstunnel-go/client.yaml client"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+rc_reload=NO
+
+rc_cmd $1

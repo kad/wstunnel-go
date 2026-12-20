@@ -1,0 +1,19 @@
+#!/bin/ksh
+# rc.d script for wstunnel-go server (OpenBSD).
+# Install as /etc/rc.d/wstunnel_go_server (mode 0555), then:
+#   rcctl enable wstunnel_go_server
+#   rcctl start wstunnel_go_server
+# Reads /etc/wstunnel-go/server.yaml. Change it with:
+#   rcctl set wstunnel_go_server flags "--config /path/to/file.yaml server"
+# The process runs in the background through rc_bg; add a --log-lvl
+# flag before "server" if you need more detail. It is not restarted if it exits.
+
+daemon="/usr/local/bin/wstunnel-go"
+daemon_flags="--config /etc/wstunnel-go/server.yaml server"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+rc_reload=NO
+
+rc_cmd $1
