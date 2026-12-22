@@ -289,7 +289,7 @@ wstunnel-go hash-token MYTOKEN     # prints only the SHA-256 of an existing toke
 wstunnel-go basic-header fkzl      # prints the Basic header for user fkzl, prompts for the password
 ```
 
-`basic-header` prints the whole `Authorization` value, so the client can use it as is. The password is read with echo off on a terminal, or from stdin when piped.
+`basic-header` prints the whole `Authorization` value, so the client can use it as is. The password is read with echo off on a terminal, or from stdin when piped, for example `echo "pass" | wstunnel-go hash-password` or `cat pwfile | wstunnel-go hash-password`. Trailing whitespace is dropped on both paths, so a password cannot end in a space or tab.
 
 Give generated tokens to the user once. Do not pass a token on the command line if shell history is a concern, and use the generate form instead.
 
