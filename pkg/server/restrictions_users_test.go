@@ -62,14 +62,14 @@ func TestValidateUsersRejects(t *testing.T) {
 	}
 	good := strings.Repeat("a", 64)
 	cases := map[string][]UserConfig{
-		"duplicate name":    {{Name: "a", TokenSHA256: good}, {Name: "a", TokenSHA256: good}},
-		"bad name colon":    {{Name: "a:b", TokenSHA256: good}},
-		"empty name":        {{Name: "", TokenSHA256: good}},
-		"no secret":         {{Name: "a"}},
-		"plain password":    {{Name: "a", PasswordHash: "plain"}},
-		"short token hash":  {{Name: "a", TokenSHA256: "xyz"}},
-		"non-hex token":     {{Name: "a", TokenSHA256: strings.Repeat("z", 64)}},
-		"good then bad":     {{Name: "a", PasswordHash: string(hash)}, {Name: "b", PasswordHash: "plain"}},
+		"duplicate name":   {{Name: "a", TokenSHA256: good}, {Name: "a", TokenSHA256: good}},
+		"bad name colon":   {{Name: "a:b", TokenSHA256: good}},
+		"empty name":       {{Name: "", TokenSHA256: good}},
+		"no secret":        {{Name: "a"}},
+		"plain password":   {{Name: "a", PasswordHash: "plain"}},
+		"short token hash": {{Name: "a", TokenSHA256: "xyz"}},
+		"non-hex token":    {{Name: "a", TokenSHA256: strings.Repeat("z", 64)}},
+		"good then bad":    {{Name: "a", PasswordHash: string(hash)}, {Name: "b", PasswordHash: "plain"}},
 	}
 	for name, users := range cases {
 		if err := ValidateUsers(users); err == nil {
