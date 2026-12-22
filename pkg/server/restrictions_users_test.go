@@ -90,3 +90,32 @@ func TestValidateConfigRejectsPlainPasswordHash(t *testing.T) {
 		t.Fatal("ValidateConfig accepted a plain-text password_hash; want an error at startup")
 	}
 }
+
+func TestLoadRestrictionsRejectsMisspelledUsersKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	doc := "user:\n  - name: fkzl\n    token_sha256: " + strings.Repeat("a", 64) + "\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRestrictions(path); err == nil {
+		t.Fatal("LoadRestrictions accepted an unknown key 'user'; want an error")
+	}
+	if err := ValidateConfig(Config{RestrictConfig: path}); err == nil {
+		t.Fatal("ValidateConfig accepted a misspelled users key; want startup to fail")
+	}
+}
+
+func TestEmptyUsersKeyEnablesAuthAndDeniesEveryone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	doc := "users: []\nrestrictions:\n  - name: any\n    match:\n      - Any\n    allow:\n      - !Tunnel\n        protocol: [Tcp]\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := LoadRestrictions(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user, ok := rules.AuthenticateRequest(basicHeader("fkzl:secret"), "/"); ok {
+		t.Fatalf("empty users: authenticated %q; want every request refused", user)
+	}
+}
