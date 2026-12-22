@@ -2,9 +2,7 @@ package main
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +11,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
+
+	"github.com/kad/wstunnel-go/pkg/server"
 )
 
 // stdinIsTerminal reports whether a password should be read with echo off.
@@ -57,8 +57,8 @@ func hashPassword(in io.Reader, out io.Writer, isTerminal bool, readSecret func(
 	return err
 }
 
-// hashToken prints the hex SHA-256 of a token for the token_sha256 field. With
-// no argument it generates a token and prints both the token and its hash; the
+// hashToken prints the token_sha256 value for a token. With no argument it
+// generates a token from random and prints both the token and its hash; the
 // token is shown once and not stored.
 func hashToken(args []string, out io.Writer, random io.Reader) error {
 	switch len(args) {
@@ -68,12 +68,10 @@ func hashToken(args []string, out io.Writer, random io.Reader) error {
 			return err
 		}
 		tok := base64.RawURLEncoding.EncodeToString(raw)
-		sum := sha256.Sum256([]byte(tok))
-		_, err := fmt.Fprintf(out, "token: %s\ntoken_sha256: %s\n", tok, hex.EncodeToString(sum[:]))
+		_, err := fmt.Fprintf(out, "token: %s\ntoken_sha256: %s\n", tok, server.TokenSHA256(tok))
 		return err
 	case 1:
-		sum := sha256.Sum256([]byte(args[0]))
-		_, err := fmt.Fprintln(out, hex.EncodeToString(sum[:]))
+		_, err := fmt.Fprintln(out, server.TokenSHA256(args[0]))
 		return err
 	default:
 		return errors.New("hash-token takes at most one token")

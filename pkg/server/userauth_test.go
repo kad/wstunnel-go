@@ -75,3 +75,11 @@ func TestAuthenticateRequestNoUsers(t *testing.T) {
 		t.Fatalf("nil rules: got (%q, %v); want (\"\", true)", user, ok)
 	}
 }
+
+// hash-token and the server must agree on a token with stray whitespace, so a
+// token pasted with a newline still matches the hash the operator stored.
+func TestTokenSHA256IgnoresSurroundingWhitespace(t *testing.T) {
+	if TokenSHA256(" abc\n") != TokenSHA256("abc") {
+		t.Fatal("token with surrounding whitespace hashes differently from the trimmed token")
+	}
+}

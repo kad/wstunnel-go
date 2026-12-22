@@ -57,8 +57,7 @@ func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Reques
 	user, ok := w.server.rules.AuthenticateRequest(r.Header.Get("Authorization"), r.URL.Path)
 	if !ok {
 		slog.Warn("WebTransport authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
-		rw.Header().Set("WWW-Authenticate", `Basic realm="wstunnel"`)
-		http.Error(rw, "Unauthorized", http.StatusUnauthorized)
+		writeAuthRequired(rw)
 		return "", false
 	}
 	return user, true
@@ -255,9 +254,9 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 
 	var rule *RestrictionConfig
 	if w.server.rules != nil {
-		var ok bool
-		rule, ok = w.server.rules.ValidateMatch(claims, request.path, request.auth, request.commonName, request.user)
-		if !ok {
+		var allowed bool
+		rule, allowed = w.server.rules.ValidateMatch(claims, request.path, request.auth, request.commonName, request.user)
+		if !allowed {
 			slog.Warn("WebTransport access restricted", "dest", destAddr, "port", destPort)
 			return
 		}

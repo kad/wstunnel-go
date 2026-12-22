@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -16,6 +17,19 @@ type UserConfig struct {
 	Name         string `yaml:"name"`
 	PasswordHash string `yaml:"password_hash"`
 	TokenSHA256  string `yaml:"token_sha256"`
+}
+
+// TokenDigest is the SHA-256 that token_sha256 holds for a token. The server
+// and hash-token both use it, so a token hashes the same on each side, and
+// surrounding whitespace is ignored on both.
+func TokenDigest(token string) []byte {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return sum[:]
+}
+
+// TokenSHA256 is TokenDigest in the hex form stored in token_sha256.
+func TokenSHA256(token string) string {
+	return hex.EncodeToString(TokenDigest(token))
 }
 
 var userNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)

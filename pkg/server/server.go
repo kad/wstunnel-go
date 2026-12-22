@@ -121,11 +121,7 @@ type Server struct {
 // embedding callers use it to refuse to start instead of serving.
 func ValidateConfig(config Config) error {
 	if config.RestrictConfig != "" {
-		rules, err := LoadRestrictions(config.RestrictConfig)
-		if err != nil {
-			return fmt.Errorf("restrict_config %q: %w", config.RestrictConfig, err)
-		}
-		if err := ValidateUsers(rules.Users); err != nil {
+		if _, err := LoadRestrictions(config.RestrictConfig); err != nil {
 			return fmt.Errorf("restrict_config %q: %w", config.RestrictConfig, err)
 		}
 	}
@@ -453,8 +449,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.rules.AuthenticateRequest(r.Header.Get("Authorization"), r.URL.Path)
 	if !ok {
 		slog.Warn("Authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
-		w.Header().Set("WWW-Authenticate", `Basic realm="wstunnel"`)
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		writeAuthRequired(w)
 		return
 	}
 
@@ -499,9 +494,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 			commonName = r.TLS.PeerCertificates[0].Subject.CommonName
 		}
-		var ok bool
-		rule, ok = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName, user)
-		if !ok {
+		var allowed bool
+		rule, allowed = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName, user)
+		if !allowed {
 			slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "user", user, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
 			http.Error(w, "Forbidden by restrictions", http.StatusForbidden)
 			return
@@ -953,3 +948,10 @@ const ReverseWakeHeader = "X-Wstunnel-Reverse-Wake"
 // ReversePingHeader carries the interval, in milliseconds, at which the server
 // pings a parked reverse connection. It is absent when pings are disabled.
 const ReversePingHeader = "X-Wstunnel-Reverse-Ping"
+
+// writeAuthRequired answers 401 with the Basic challenge that clients expect.
+// Both transports use it, so the response cannot drift between them.
+func writeAuthRequired(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Basic realm="wstunnel"`)
+	http.Error(w, "Unauthorized", http.StatusUnauthorized)
+}
