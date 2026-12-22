@@ -8,23 +8,34 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
 // bcryptSlots bounds concurrent bcrypt compares. Each costs tens of milliseconds
 // of CPU, so an unauthenticated flood of Basic headers would otherwise saturate
-// every core. Requests beyond the limit wait for a slot, and stop waiting when
-// their request is canceled.
-var bcryptSlots = make(chan struct{}, runtime.NumCPU())
+// every core it can use. GOMAXPROCS, not NumCPU, because it is the count the Go
+// runtime actually schedules on, and it honors container CPU limits.
+var bcryptSlots = make(chan struct{}, runtime.GOMAXPROCS(0))
+
+// bcryptWaitLimit bounds how long a request waits for a slot. A request that
+// waits longer is refused, so a flood cannot hold handlers open indefinitely.
+var bcryptWaitLimit = 10 * time.Second
 
 func compareBcrypt(ctx context.Context, hash, password []byte) error {
+	wait, cancel := context.WithTimeout(ctx, bcryptWaitLimit)
+	defer cancel()
 	select {
 	case bcryptSlots <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-wait.Done():
+		return wait.Err()
 	}
 	defer func() { <-bcryptSlots }()
+	// A request canceled while it waited for the slot must not spend CPU.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return bcrypt.CompareHashAndPassword(hash, password)
 }
 
@@ -56,6 +67,9 @@ func dummyBcrypt() []byte {
 func (r *RestrictionsRules) AuthenticateRequest(ctx context.Context, authHeader, path string) (string, bool) {
 	if r == nil || !r.authEnabled() {
 		return "", true
+	}
+	if ctx.Err() != nil {
+		return "", false
 	}
 
 	scheme, value, _ := strings.Cut(strings.TrimSpace(authHeader), " ")

@@ -45,7 +45,7 @@ type MatchConfig struct {
 }
 
 func (m *MatchConfig) UnmarshalYAML(value *yaml.Node) error {
-	if err := checkMappingKeys(value, "PathPrefix", "Authorization", "ClientCommonName", "User"); err != nil {
+	if err := checkKeys(value, "PathPrefix", "Authorization", "ClientCommonName", "User"); err != nil {
 		return err
 	}
 	var s string
@@ -104,12 +104,12 @@ type AllowConfig struct {
 
 func (a *AllowConfig) UnmarshalYAML(value *yaml.Node) error {
 	if value.Tag == "!Tunnel" {
-		if err := checkMappingKeys(value, "protocol", "port", "host", "cidr"); err != nil {
+		if err := checkKeys(value, "protocol", "port", "host", "cidr"); err != nil {
 			return err
 		}
 	}
 	if value.Tag == "!ReverseTunnel" {
-		if err := checkMappingKeys(value, "protocol", "port", "port_mapping", "cidr", "unix_path"); err != nil {
+		if err := checkKeys(value, "protocol", "port", "port_mapping", "cidr", "unix_path"); err != nil {
 			return err
 		}
 	}
@@ -210,11 +210,6 @@ func LoadRestrictions(path string) (*RestrictionsRules, error) {
 	if err := dec.Decode(rules); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	var top map[string]any
-	if err := yaml.Unmarshal(data, &top); err != nil {
-		return nil, err
-	}
-	_, rules.usersKeyPresent = top["users"]
 	if err := ValidateUsers(rules.Users); err != nil {
 		return nil, err
 	}
@@ -448,11 +443,13 @@ func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path stri
 	return ok
 }
 
-// checkMappingKeys rejects keys the decoder does not know. The custom decoders
-// decode through yaml.Node, which does not inherit KnownFields, so a misspelled
-// key would otherwise be dropped and its check silently skipped.
-func checkMappingKeys(n *yaml.Node, allowed ...string) error {
-	if n.Kind != yaml.MappingNode {
+// checkKeys rejects a mapping key that is not in allowed. Merge keys ("<<")
+// are followed, so keys reached through an anchor are checked too. The custom
+// decoders below decode through yaml.Node, which does not inherit KnownFields,
+// so this is the only place their keys are checked.
+func checkKeys(n *yaml.Node, allowed ...string) error {
+	n = resolveAlias(n)
+	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
 	known := make(map[string]bool, len(allowed))
@@ -460,9 +457,67 @@ func checkMappingKeys(n *yaml.Node, allowed ...string) error {
 		known[k] = true
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if key := n.Content[i].Value; !known[key] {
-			return fmt.Errorf("line %d: unknown key %q", n.Content[i].Line, key)
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Tag == "!!merge" {
+			sources := []*yaml.Node{v}
+			if v = resolveAlias(v); v != nil && v.Kind == yaml.SequenceNode {
+				sources = v.Content
+			}
+			for _, s := range sources {
+				if err := checkKeys(s, allowed...); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if !known[k.Value] {
+			return fmt.Errorf("line %d: unknown key %q", k.Line, k.Value)
 		}
 	}
+	return nil
+}
+
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
+// UnmarshalYAML checks the keys of the file and records whether it has a users
+// key. A custom decoder does not inherit the KnownFields of LoadRestrictions,
+// so the checks run here, and yaml.Unmarshal fails closed the same way.
+func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
+	if err := checkKeys(value, "restrictions", "users"); err != nil {
+		return err
+	}
+	var raw struct {
+		Restrictions []*yaml.Node `yaml:"restrictions"`
+		Users        []*yaml.Node `yaml:"users"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	for _, n := range raw.Restrictions {
+		if err := checkKeys(n, "name", "match", "allow"); err != nil {
+			return err
+		}
+	}
+	for _, n := range raw.Users {
+		if err := checkKeys(n, "name", "password_hash", "token_sha256"); err != nil {
+			return err
+		}
+	}
+	var top map[string]any
+	if err := value.Decode(&top); err != nil {
+		return err
+	}
+	type plain RestrictionsRules
+	var p plain
+	if err := value.Decode(&p); err != nil {
+		return err
+	}
+	*r = RestrictionsRules(p)
+	_, r.usersKeyPresent = top["users"]
 	return nil
 }
