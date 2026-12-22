@@ -448,10 +448,21 @@ func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path stri
 // decoders below decode through yaml.Node, which does not inherit KnownFields,
 // so this is the only place their keys are checked.
 func checkKeys(n *yaml.Node, allowed ...string) error {
+	return checkKeysOn(n, map[*yaml.Node]bool{}, allowed)
+}
+
+// checkKeysOn tracks the mappings being checked, so a merge that leads back to
+// one of them is reported instead of recursing forever.
+func checkKeysOn(n *yaml.Node, active map[*yaml.Node]bool, allowed []string) error {
 	n = resolveAlias(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
+	if active[n] {
+		return fmt.Errorf("line %d: merge key refers back to itself", n.Line)
+	}
+	active[n] = true
+	defer delete(active, n)
 	known := make(map[string]bool, len(allowed))
 	for _, k := range allowed {
 		known[k] = true
@@ -464,7 +475,7 @@ func checkKeys(n *yaml.Node, allowed ...string) error {
 				sources = v.Content
 			}
 			for _, s := range sources {
-				if err := checkKeys(s, allowed...); err != nil {
+				if err := checkKeysOn(s, active, allowed); err != nil {
 					return err
 				}
 			}

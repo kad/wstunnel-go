@@ -64,8 +64,13 @@ func ValidateUsers(users []UserConfig) error {
 				return fmt.Errorf("user %q: password_hash must use bcrypt cost %d, as hash-password writes", u.Name, bcrypt.DefaultCost)
 			}
 			// bcrypt.Cost reads only the header, so a bad salt passes it. A compare
-			// tells a malformed hash from a password mismatch, which is expected.
-			if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), nil); err != nil && !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+			// tells a malformed hash from a password mismatch. A match on the empty
+			// password would let "name:" log in, so that is refused too.
+			err = bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), nil)
+			switch {
+			case err == nil:
+				return fmt.Errorf("user %q: password_hash is for an empty password", u.Name)
+			case !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword):
 				return fmt.Errorf("user %q: password_hash is not usable: %w", u.Name, err)
 			}
 		}

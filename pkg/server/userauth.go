@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
@@ -13,23 +14,49 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// ErrAuthFailed means the credentials were absent or wrong.
+var ErrAuthFailed = errors.New("authentication failed")
+
+// ErrAuthBusy means the server is too busy to check a password now. The request
+// may be retried; its credentials were not judged.
+var ErrAuthBusy = errors.New("authentication busy")
+
 // bcryptSlots bounds concurrent bcrypt compares. Each costs tens of milliseconds
 // of CPU, so an unauthenticated flood of Basic headers would otherwise saturate
 // every core it can use. GOMAXPROCS, not NumCPU, because it is the count the Go
 // runtime actually schedules on, and it honors container CPU limits.
 var bcryptSlots = make(chan struct{}, runtime.GOMAXPROCS(0))
 
-// bcryptWaitLimit bounds how long a request waits for a slot. A request that
-// waits longer is refused, so a flood cannot hold handlers open indefinitely.
+// bcryptAdmit bounds compares in flight, running or waiting for a slot. A request
+// that finds it full is refused at once, so a flood cannot queue handlers.
+var bcryptAdmit = make(chan struct{}, runtime.GOMAXPROCS(0)+bcryptQueueLen)
+
+// bcryptQueueLen is how many requests may wait for a slot beyond the slots.
+var bcryptQueueLen = 64
+
+// bcryptWaitLimit bounds how long an admitted request waits for a slot.
 var bcryptWaitLimit = 10 * time.Second
 
+// compareBcrypt returns ErrAuthBusy when the server is at capacity, and the
+// context's error when the request is canceled. Only a bcrypt mismatch or a
+// malformed hash is reported as a compare failure.
 func compareBcrypt(ctx context.Context, hash, password []byte) error {
+	select {
+	case bcryptAdmit <- struct{}{}:
+	default:
+		return ErrAuthBusy
+	}
+	defer func() { <-bcryptAdmit }()
+
 	wait, cancel := context.WithTimeout(ctx, bcryptWaitLimit)
 	defer cancel()
 	select {
 	case bcryptSlots <- struct{}{}:
 	case <-wait.Done():
-		return wait.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return ErrAuthBusy
 	}
 	defer func() { <-bcryptSlots }()
 	// A request canceled while it waited for the slot must not spend CPU.
@@ -59,17 +86,25 @@ func dummyBcrypt() []byte {
 	return dummyHash
 }
 
-// AuthenticateRequest checks the request's credentials against the users
-// section. Basic takes the user name from the header. Bearer takes it from the
-// last non-empty path segment. With no users configured there is nothing to
-// check and the request passes with an empty name. A canceled ctx fails the
-// request without running a compare.
+// AuthenticateRequest reports whether the request's credentials are valid. Use
+// Authenticate to tell a failed login from a busy server or a canceled request.
 func (r *RestrictionsRules) AuthenticateRequest(ctx context.Context, authHeader, path string) (string, bool) {
+	user, err := r.Authenticate(ctx, authHeader, path)
+	return user, err == nil
+}
+
+// Authenticate checks the request's credentials against the users section.
+// Basic takes the user name from the header. Bearer takes it from the last
+// non-empty path segment. With no users configured there is nothing to check
+// and the request passes with an empty name. It returns ErrAuthFailed for bad
+// credentials, ErrAuthBusy when overloaded, or the context's error when the
+// request is canceled.
+func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path string) (string, error) {
 	if r == nil || !r.authEnabled() {
-		return "", true
+		return "", nil
 	}
-	if ctx.Err() != nil {
-		return "", false
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
 	scheme, value, _ := strings.Cut(strings.TrimSpace(authHeader), " ")
@@ -78,38 +113,44 @@ func (r *RestrictionsRules) AuthenticateRequest(ctx context.Context, authHeader,
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 		if err != nil {
 			_ = compareBcrypt(ctx, dummyBcrypt(), nil)
-			return "", false
+			return "", ErrAuthFailed
 		}
 		name, password, found := strings.Cut(string(raw), ":")
 		u := r.findUser(name)
 		hash := dummyBcrypt()
-		known := found && u != nil && u.PasswordHash != ""
+		// An empty password is never a credential, even if a hash of it is stored.
+		known := found && password != "" && u != nil && u.PasswordHash != ""
 		if known {
 			hash = []byte(u.PasswordHash)
 		}
 		// The compare runs for unknown names too, so timing does not reveal them.
-		err = compareBcrypt(ctx, hash, []byte(password))
-		if !known || err != nil {
-			return "", false
+		if err := compareBcrypt(ctx, hash, []byte(password)); err != nil {
+			if errors.Is(err, ErrAuthBusy) || ctx.Err() != nil {
+				return "", err
+			}
+			return "", ErrAuthFailed
 		}
-		return u.Name, true
+		if !known {
+			return "", ErrAuthFailed
+		}
+		return u.Name, nil
 
 	case strings.EqualFold(scheme, "Bearer"):
 		// An empty token is never a credential, even if its digest is stored.
 		if value == "" {
-			return "", false
+			return "", ErrAuthFailed
 		}
 		u := r.findUser(lastPathSegment(path))
 		if u == nil || u.TokenSHA256 == "" {
-			return "", false
+			return "", ErrAuthFailed
 		}
 		want, err := hex.DecodeString(u.TokenSHA256)
 		if err != nil || !hmac.Equal(TokenDigest(value), want) {
-			return "", false
+			return "", ErrAuthFailed
 		}
-		return u.Name, true
+		return u.Name, nil
 	}
-	return "", false
+	return "", ErrAuthFailed
 }
 
 func (r *RestrictionsRules) findUser(name string) *UserConfig {
