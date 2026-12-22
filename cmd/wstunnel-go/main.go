@@ -55,9 +55,6 @@ func applyClientFlagOverrides(c *cli.Context, config *client.Config, serverURL s
 	if serverURL != "" {
 		config.ServerURL = serverURL
 	}
-	if flagExplicitlySet(c, "http-upgrade-path-prefix") || config.PathPrefix == "" {
-		config.PathPrefix = c.String("http-upgrade-path-prefix")
-	}
 	if flagExplicitlySet(c, "jwt-secret") || config.JWTSecret == "" {
 		config.JWTSecret = c.String("jwt-secret")
 	}
@@ -111,6 +108,11 @@ func applyClientFlagOverrides(c *cli.Context, config *client.Config, serverURL s
 	}
 	if flagExplicitlySet(c, "http-upgrade-credentials") || config.HttpUpgradeCredentials == "" {
 		config.HttpUpgradeCredentials = c.String("http-upgrade-credentials")
+	}
+	// The default prefix is for Basic. A Bearer credential names its user in the
+	// path, so an empty prefix is left for ValidateConfig to refuse.
+	if flagExplicitlySet(c, "http-upgrade-path-prefix") || (config.PathPrefix == "" && !client.IsBearerCredentials(config.HttpUpgradeCredentials)) {
+		config.PathPrefix = c.String("http-upgrade-path-prefix")
 	}
 	if flagExplicitlySet(c, "http-headers-file") || config.HttpHeadersFile == "" {
 		config.HttpHeadersFile = c.String("http-headers-file")
