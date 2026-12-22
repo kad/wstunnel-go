@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"strings"
@@ -50,11 +49,14 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 		}
 		name, password, found := strings.Cut(string(raw), ":")
 		u := r.findUser(name)
-		if !found || u == nil || u.PasswordHash == "" {
-			_ = bcrypt.CompareHashAndPassword(dummyBcrypt(), []byte(password))
-			return "", false
+		hash := dummyBcrypt()
+		known := found && u != nil && u.PasswordHash != ""
+		if known {
+			hash = []byte(u.PasswordHash)
 		}
-		if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		// The compare runs for unknown names too, so timing does not reveal them.
+		err = bcrypt.CompareHashAndPassword(hash, []byte(password))
+		if !known || err != nil {
 			return "", false
 		}
 		return u.Name, true
@@ -65,11 +67,7 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 			return "", false
 		}
 		want, err := hex.DecodeString(u.TokenSHA256)
-		if err != nil {
-			return "", false
-		}
-		sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
-		if !hmac.Equal(sum[:], want) {
+		if err != nil || !hmac.Equal(TokenDigest(value), want) {
 			return "", false
 		}
 		return u.Name, true

@@ -202,15 +202,13 @@ func LoadRestrictions(path string) (*RestrictionsRules, error) {
 		return nil, err
 	}
 	_, rules.usersKeyPresent = top["users"]
+	if err := ValidateUsers(rules.Users); err != nil {
+		return nil, err
+	}
 	return rules, nil
 }
 
-func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string, user string) bool {
-	_, ok := r.ValidateMatch(claims, path, auth, commonName, user)
-	return ok
-}
-
-// ValidateMatch is Validate that also returns the restriction which admitted
+// ValidateMatch returns the restriction which admitted
 // the tunnel. The rule is nil when no restrictions are configured and no users
 // are configured. A users section without restrictions denies everything: the
 // operator asked for per-user policy and wrote none.
