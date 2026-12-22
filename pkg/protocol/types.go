@@ -154,10 +154,13 @@ func (c *Credentials) UnmarshalJSON(data []byte) error {
 }
 
 type JwtTunnelConfig struct {
-	ID            string        `json:"id,omitempty"`
-	Protocol      LocalProtocol `json:"p"`
-	Remote        string        `json:"r"`
-	Port          uint16        `json:"rp"`
+	ID       string        `json:"id,omitempty"`
+	Protocol LocalProtocol `json:"p"`
+	Remote   string        `json:"r"`
+	Port     uint16        `json:"rp"`
+	// Owner is the authenticated user that opened the tunnel, set by the server
+	// after authentication. It is never read from or written to the token.
+	Owner         string `json:"-"`
 	jwt.MapClaims `json:"-"`
 }
 

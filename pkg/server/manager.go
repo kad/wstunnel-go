@@ -35,6 +35,7 @@ type tunnelListener struct {
 	addr      string
 	isUnix    bool
 	protocol  protocol.LocalProtocol
+	owner     string                   // user that opened the listener; "" when auth is off
 	ln        net.Listener             // reverse TCP and Unix
 	pc        net.PacketConn           // reverse UDP
 	relay     net.PacketConn           // UDP relay of a reverse SOCKS5 listener, if it could be bound
@@ -577,6 +578,11 @@ func (m *ReverseTunnelManager) getOrCreateListener(claims *protocol.JwtTunnelCon
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tl, ok := m.listeners[bindAddr]
+	if ok && tl.owner != claims.Owner {
+		// A bind address belongs to the user that opened it; sharing it would
+		// hand their visitors to another user's tunnel.
+		return nil, bindAddr, fmt.Errorf("a reverse listener on %s belongs to another user", bindAddr)
+	}
 	if ok && !reflect.DeepEqual(tl.protocol, claims.Protocol) {
 		// A listener keeps the protocol and credentials it was started with. A
 		// client that comes back with other ones (a password added or changed,
@@ -606,6 +612,7 @@ func (m *ReverseTunnelManager) getOrCreateListener(claims *protocol.JwtTunnelCon
 			addr:     bindAddr,
 			isUnix:   isUnix,
 			protocol: claims.Protocol,
+			owner:    claims.Owner,
 			waitCap:  10,
 			quit:     make(chan struct{}),
 			lastUsed: time.Now(),
