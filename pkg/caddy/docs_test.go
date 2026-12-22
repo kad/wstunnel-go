@@ -13,19 +13,25 @@ import (
 // anyone noticing, because nothing ever fed them to Caddy. Adapt every one.
 func TestDocumentedCaddyfilesAdapt(t *testing.T) {
 	fence := regexp.MustCompile("(?s)```caddyfile\n(.*?)```")
+	envRef := regexp.MustCompile(`\{\$([A-Za-z_][A-Za-z0-9_]*)\}`)
 	adapter := caddyconfig.GetAdapter("caddyfile")
 	if adapter == nil {
 		t.Fatal("the caddyfile adapter is not registered")
 	}
 
 	var checked int
-	for _, path := range []string{"../../README.md", "../../docs/CONFIG.md", "../../docs/TUN.md"} {
+	for _, path := range []string{"../../README.md", "../../docs/CONFIG.md", "../../docs/TUN.md", "../../docs/CADDY.md"} {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
 		for i, m := range fence.FindAllStringSubmatch(string(raw), -1) {
 			block := dedent(m[1])
+			// {$NAME} is expanded while the Caddyfile is read; an unset variable
+			// makes the adapter fail, so give the examples a value.
+			for _, env := range envRef.FindAllStringSubmatch(block, -1) {
+				t.Setenv(env[1], "example")
+			}
 			// A bare "wstunnel { ... }" snippet is only valid inside a site.
 			if strings.HasPrefix(strings.TrimSpace(block), "wstunnel") {
 				block = ":18080 {\n\troute /wstunnel/* {\n" + indent(block, "\t\t") + "\t}\n}\n"

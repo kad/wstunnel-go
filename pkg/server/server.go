@@ -147,6 +147,14 @@ func ValidateConfig(config Config) error {
 	if config.TunUdpTimeout < 0 {
 		return fmt.Errorf("tun_udp_timeout %v is negative: every UDP flow would expire at once", config.TunUdpTimeout)
 	}
+	// A negative value does not mean "default": the keepalive and the idle
+	// reaper check for "> 0" and would be silently switched off.
+	if config.WebsocketPingFrequency < 0 {
+		return fmt.Errorf("ping interval %v is negative: keepalive pings would be turned off", config.WebsocketPingFrequency)
+	}
+	if config.RemoteToLocalServerIdleTimeout < 0 {
+		return fmt.Errorf("idle timeout %v is negative: idle reverse listeners would never be closed", config.RemoteToLocalServerIdleTimeout)
+	}
 	if _, err := ParseTunAllow(config.TunAllow); err != nil {
 		return err
 	}
