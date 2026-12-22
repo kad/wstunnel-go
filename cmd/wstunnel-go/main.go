@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -506,6 +507,17 @@ func newApp() *cli.App {
 					},
 				},
 				Action: runServer,
+			},
+			{
+				Name:      "basic-header",
+				Usage:     "print a Basic Authorization header value for http_upgrade_credentials (prompts for the password)",
+				ArgsUsage: "<user>",
+				Action: func(c *cli.Context) error {
+					if c.NArg() != 1 {
+						return errors.New("basic-header takes exactly one user name")
+					}
+					return basicCredential(c.Args().First(), os.Stdin, os.Stdout, stdinIsTerminal(), readTerminalPassword)
+				},
 			},
 			{
 				Name:  "hash-password",

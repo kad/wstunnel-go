@@ -20,7 +20,7 @@ func stdinIsTerminal() bool {
 	return term.IsTerminal(int(os.Stdin.Fd()))
 }
 
-// readTerminalPassword prompts on stderr, so stdout stays clean for the hash.
+// readTerminalPassword prompts on stderr, so stdout stays clean for the output.
 func readTerminalPassword() ([]byte, error) {
 	fmt.Fprint(os.Stderr, "Password: ")
 	b, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -28,32 +28,55 @@ func readTerminalPassword() ([]byte, error) {
 	return b, err
 }
 
-// hashPassword prints the bcrypt hash of a password for the password_hash field.
-// On a terminal the password comes from readSecret (echo off); otherwise it is
-// the first line of in.
-func hashPassword(in io.Reader, out io.Writer, isTerminal bool, readSecret func() ([]byte, error)) error {
+// readPassword returns the password: from readSecret (echo off) on a terminal,
+// otherwise the first line of in. An empty password is an error.
+func readPassword(in io.Reader, isTerminal bool, readSecret func() ([]byte, error)) ([]byte, error) {
 	var pw []byte
 	if isTerminal {
 		b, err := readSecret()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		pw = b
 	} else {
 		line, err := bufio.NewReader(in).ReadString('\n')
 		if err != nil && err != io.EOF {
-			return err
+			return nil, err
 		}
 		pw = []byte(strings.TrimRight(line, "\r\n"))
 	}
 	if len(pw) == 0 {
-		return errors.New("empty password")
+		return nil, errors.New("empty password")
+	}
+	return pw, nil
+}
+
+// hashPassword prints the bcrypt hash of a password for the password_hash field.
+func hashPassword(in io.Reader, out io.Writer, isTerminal bool, readSecret func() ([]byte, error)) error {
+	pw, err := readPassword(in, isTerminal, readSecret)
+	if err != nil {
+		return err
 	}
 	h, err := bcrypt.GenerateFromPassword(pw, bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(out, string(h))
+	return err
+}
+
+// basicCredential prints a Basic Authorization header value for user and the
+// password, ready to paste into http_upgrade_credentials. The user name cannot
+// contain a colon, because the colon separates it from the password.
+func basicCredential(user string, in io.Reader, out io.Writer, isTerminal bool, readSecret func() ([]byte, error)) error {
+	if user == "" || strings.Contains(user, ":") {
+		return errors.New("user name must not be empty or contain a colon")
+	}
+	pw, err := readPassword(in, isTerminal, readSecret)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, "Basic "+base64.StdEncoding.EncodeToString([]byte(user+":"+string(pw))))
 	return err
 }
 

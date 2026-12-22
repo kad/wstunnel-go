@@ -81,3 +81,40 @@ func TestHashTokenRejectsTwoArgs(t *testing.T) {
 		t.Fatal("two tokens: want error")
 	}
 }
+
+func TestBasicCredentialFromStdin(t *testing.T) {
+	var out bytes.Buffer
+	if err := basicCredential("fkzl", strings.NewReader("secret\n"), &out, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("fkzl:secret")) + "\n"
+	if out.String() != want {
+		t.Fatalf("output = %q; want %q", out.String(), want)
+	}
+}
+
+func TestBasicCredentialFromTerminal(t *testing.T) {
+	var out bytes.Buffer
+	read := func() ([]byte, error) { return []byte("typed"), nil }
+	if err := basicCredential("fkzl", strings.NewReader("ignored\n"), &out, true, read); err != nil {
+		t.Fatal(err)
+	}
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("fkzl:typed")) + "\n"
+	if out.String() != want {
+		t.Fatalf("output = %q; want %q", out.String(), want)
+	}
+}
+
+func TestBasicCredentialRejectsBadInput(t *testing.T) {
+	cases := map[string]struct{ user, pass string }{
+		"empty user":    {"", "secret"},
+		"colon in user": {"fk:zl", "secret"},
+		"empty pass":    {"fkzl", ""},
+	}
+	for name, tc := range cases {
+		var out bytes.Buffer
+		if err := basicCredential(tc.user, strings.NewReader(tc.pass+"\n"), &out, false, nil); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
