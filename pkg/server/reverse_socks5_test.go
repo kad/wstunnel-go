@@ -727,7 +727,8 @@ func TestHTTP2AbortUnblocksAWriteStuckOnFlowControl(t *testing.T) {
 	}
 	rwc.Abort()
 	select {
-	case <-writeDone:
+	case err := <-writeDone:
+		_ = err
 	case <-time.After(3 * time.Second):
 		t.Fatal("Abort did not free the blocked write")
 	}
@@ -783,7 +784,8 @@ func TestHTTP2CloseBoundsAWriteStuckOnFlowControl(t *testing.T) {
 	}
 	_ = rwc.Close()
 	select {
-	case <-writeDone:
+	case err := <-writeDone:
+		_ = err
 	case <-time.After(3 * time.Second):
 		t.Fatal("Close did not bound the blocked write")
 	}

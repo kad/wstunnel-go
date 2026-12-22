@@ -39,7 +39,8 @@ func startSessionOn(t *testing.T, serverEnd, clientEnd tun.PacketConn, opts tun.
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			_ = err
 		case <-time.After(5 * time.Second):
 			t.Error("Serve did not return after cancel")
 		}
@@ -488,7 +489,8 @@ func TestServeWaitsForPumpsBeforeReturning(t *testing.T) {
 	// The peer going away ends PumpIn first; Serve must still wait for PumpOut.
 	_ = clientEnd.Close()
 	select {
-	case <-done:
+	case err := <-done:
+		_ = err
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return")
 	}

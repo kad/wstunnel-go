@@ -111,7 +111,8 @@ func TestRunTunPreConnectRunsBeforeEverySession(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	drained := <-done
+	_ = drained
 	if accepted.Load() < 2 {
 		t.Fatalf("only %d sessions; need a reconnect to test the hook", accepted.Load())
 	}
