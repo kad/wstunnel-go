@@ -14,6 +14,7 @@ import (
 
 type RestrictionsRules struct {
 	Restrictions []RestrictionConfig `yaml:"restrictions"`
+	Users        []UserConfig        `yaml:"users"`
 }
 
 type RestrictionConfig struct {
@@ -27,6 +28,7 @@ type MatchConfig struct {
 	PathPrefix       *regexp.Regexp
 	Authorization    *regexp.Regexp
 	ClientCommonName *regexp.Regexp
+	User             *regexp.Regexp
 }
 
 func (m *MatchConfig) UnmarshalYAML(value *yaml.Node) error {
@@ -42,9 +44,17 @@ func (m *MatchConfig) UnmarshalYAML(value *yaml.Node) error {
 		PathPrefix       string `yaml:"PathPrefix"`
 		Authorization    string `yaml:"Authorization"`
 		ClientCommonName string `yaml:"ClientCommonName"`
+		User             string `yaml:"User"`
 	}
 	if err := value.Decode(&res); err != nil {
 		return err
+	}
+	if res.User != "" {
+		re, err := regexp.Compile(res.User)
+		if err != nil {
+			return err
+		}
+		m.User = re
 	}
 
 	if res.PathPrefix != "" {
@@ -173,28 +183,30 @@ func LoadRestrictions(path string) (*RestrictionsRules, error) {
 	return rules, nil
 }
 
-func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string) bool {
-	_, ok := r.ValidateMatch(claims, path, auth, commonName)
+func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string, user string) bool {
+	_, ok := r.ValidateMatch(claims, path, auth, commonName, user)
 	return ok
 }
 
 // ValidateMatch is Validate that also returns the restriction which admitted
-// the tunnel. The rule is nil when no restrictions are configured.
-func (r *RestrictionsRules) ValidateMatch(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string) (*RestrictionConfig, bool) {
-	if r == nil || len(r.Restrictions) == 0 {
+// the tunnel. The rule is nil when no restrictions are configured and no users
+// are configured. A users section without restrictions denies everything: the
+// operator asked for per-user policy and wrote none.
+func (r *RestrictionsRules) ValidateMatch(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string, user string) (*RestrictionConfig, bool) {
+	if r == nil || (len(r.Restrictions) == 0 && len(r.Users) == 0) {
 		return nil, true
 	}
 
 	for i := range r.Restrictions {
 		restr := &r.Restrictions[i]
-		if restr.Matches(path, auth, commonName) && restr.Allows(claims) {
+		if restr.Matches(path, auth, commonName, user) && restr.Allows(claims) {
 			return restr, true
 		}
 	}
 	return nil, false
 }
 
-func (rc *RestrictionConfig) Matches(path string, auth string, commonName string) bool {
+func (rc *RestrictionConfig) Matches(path string, auth string, commonName string, user string) bool {
 	for _, m := range rc.Match {
 		if m.Any {
 			return true
@@ -206,6 +218,9 @@ func (rc *RestrictionConfig) Matches(path string, auth string, commonName string
 			return true
 		}
 		if m.ClientCommonName != nil && m.ClientCommonName.MatchString(commonName) {
+			return true
+		}
+		if m.User != nil && user != "" && m.User.MatchString(user) {
 			return true
 		}
 	}

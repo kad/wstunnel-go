@@ -236,7 +236,7 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 	var rule *RestrictionConfig
 	if w.server.rules != nil {
 		var ok bool
-		rule, ok = w.server.rules.ValidateMatch(claims, request.path, request.auth, request.commonName)
+		rule, ok = w.server.rules.ValidateMatch(claims, request.path, request.auth, request.commonName, "")
 		if !ok {
 			slog.Warn("WebTransport access restricted", "dest", destAddr, "port", destPort)
 			return

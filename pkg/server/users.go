@@ -1,0 +1,53 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"regexp"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// UserConfig is one local user. A user needs at least one secret: PasswordHash
+// (bcrypt, checked for Basic) or TokenSHA256 (hex SHA-256 of the token, checked
+// for Bearer).
+type UserConfig struct {
+	Name         string `yaml:"name"`
+	PasswordHash string `yaml:"password_hash"`
+	TokenSHA256  string `yaml:"token_sha256"`
+}
+
+var userNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// ValidateUsers checks the users section at load time, so a bad hash is an
+// error at startup and not a failed login later.
+func ValidateUsers(users []UserConfig) error {
+	seen := make(map[string]bool, len(users))
+	for _, u := range users {
+		if !userNameRe.MatchString(u.Name) {
+			return fmt.Errorf("user %q: name must match [A-Za-z0-9._-]+", u.Name)
+		}
+		if seen[u.Name] {
+			return fmt.Errorf("user %q: duplicate name", u.Name)
+		}
+		seen[u.Name] = true
+		if u.PasswordHash == "" && u.TokenSHA256 == "" {
+			return fmt.Errorf("user %q: needs password_hash or token_sha256", u.Name)
+		}
+		if u.PasswordHash != "" {
+			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
+				return fmt.Errorf("user %q: password_hash is not a bcrypt hash: %w", u.Name, err)
+			}
+		}
+		if u.TokenSHA256 != "" {
+			if len(u.TokenSHA256) != sha256.Size*2 {
+				return fmt.Errorf("user %q: token_sha256 must be %d hex characters", u.Name, sha256.Size*2)
+			}
+			if _, err := hex.DecodeString(u.TokenSHA256); err != nil {
+				return fmt.Errorf("user %q: token_sha256 is not hex: %w", u.Name, err)
+			}
+		}
+	}
+	return nil
+}
