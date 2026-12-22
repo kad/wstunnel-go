@@ -54,10 +54,12 @@ const webTransportAuthTimeout = 10 * time.Second
 // authenticate checks the request's credentials against the users section. On
 // failure it writes the 401 response itself and returns false.
 func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Request) (string, bool) {
-	user, ok := w.server.rules.AuthenticateRequest(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
-	if !ok {
-		slog.Warn("WebTransport authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
-		writeAuthRequired(rw)
+	user, err := w.server.rules.Authenticate(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			slog.Warn("WebTransport authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
+		}
+		writeAuthError(rw, err)
 		return "", false
 	}
 	return user, true

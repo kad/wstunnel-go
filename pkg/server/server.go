@@ -446,10 +446,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Authenticate the user before reading the tunnel token, so an unknown
 	// caller learns nothing about the rules.
-	user, ok := s.rules.AuthenticateRequest(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
-	if !ok {
-		slog.Warn("Authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
-		writeAuthRequired(w)
+	user, err := s.rules.Authenticate(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			slog.Warn("Authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
+		}
+		writeAuthError(w, err)
 		return
 	}
 
@@ -955,4 +957,19 @@ const ReversePingHeader = "X-Wstunnel-Reverse-Ping"
 func writeAuthRequired(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="wstunnel"`)
 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
+}
+
+// writeAuthError answers a failed authentication. A busy server gets 503 with
+// Retry-After, since its credentials were not judged. A client that has gone
+// gets nothing. Anything else is a bad login and gets the 401 challenge.
+func writeAuthError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrAuthBusy):
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "Server busy, retry", http.StatusServiceUnavailable)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return
+	default:
+		writeAuthRequired(w)
+	}
 }
