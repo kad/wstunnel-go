@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -81,5 +82,32 @@ func TestAuthenticateRequestNoUsers(t *testing.T) {
 func TestTokenSHA256IgnoresSurroundingWhitespace(t *testing.T) {
 	if TokenSHA256(" abc\n") != TokenSHA256("abc") {
 		t.Fatal("token with surrounding whitespace hashes differently from the trimmed token")
+	}
+}
+
+// bcrypt is the expensive step, so it runs under a bounded number of slots. A
+// flood of bad Basic headers then queues instead of saturating every core.
+func TestBcryptCompareIsBounded(t *testing.T) {
+	old := bcryptSlots
+	bcryptSlots = make(chan struct{}, 1)
+	defer func() { bcryptSlots = old }()
+	rules := testUserRules(t)
+
+	bcryptSlots <- struct{}{} // hold the only slot
+	done := make(chan struct{})
+	go func() {
+		rules.AuthenticateRequest(basic("fkzl:secret"), "/")
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("compare ran while the only slot was held")
+	case <-time.After(100 * time.Millisecond):
+	}
+	<-bcryptSlots // release
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("compare did not run after the slot was released")
 	}
 }
