@@ -1,0 +1,83 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+func TestHashPasswordFromStdin(t *testing.T) {
+	var out bytes.Buffer
+	if err := hashPassword(strings.NewReader("secret\n"), &out, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.TrimSpace(out.String())
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte("secret")); err != nil {
+		t.Fatalf("hash does not verify: %v", err)
+	}
+}
+
+func TestHashPasswordStripsCRLF(t *testing.T) {
+	var out bytes.Buffer
+	if err := hashPassword(strings.NewReader("secret\r\n"), &out, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(strings.TrimSpace(out.String())), []byte("secret")); err != nil {
+		t.Fatalf("CRLF was kept in the password: %v", err)
+	}
+}
+
+func TestHashPasswordFromTerminal(t *testing.T) {
+	var out bytes.Buffer
+	read := func() ([]byte, error) { return []byte("typed"), nil }
+	if err := hashPassword(strings.NewReader("ignored\n"), &out, true, read); err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(strings.TrimSpace(out.String())), []byte("typed")); err != nil {
+		t.Fatalf("terminal input not used: %v", err)
+	}
+}
+
+func TestHashPasswordRejectsEmpty(t *testing.T) {
+	var out bytes.Buffer
+	if err := hashPassword(strings.NewReader("\n"), &out, false, nil); err == nil {
+		t.Fatal("empty password: want error")
+	}
+}
+
+func TestHashTokenGivenPrintsOnlyHash(t *testing.T) {
+	var out bytes.Buffer
+	if err := hashToken([]string{"abc"}, &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := sha256.Sum256([]byte("abc"))
+	if got := strings.TrimSpace(out.String()); got != hex.EncodeToString(want[:]) {
+		t.Fatalf("hash = %q; want %x", got, want)
+	}
+}
+
+func TestHashTokenGeneratesToken(t *testing.T) {
+	raw := bytes.Repeat([]byte{7}, 32)
+	var out bytes.Buffer
+	if err := hashToken(nil, &out, bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	tok := base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(tok))
+	want := "token: " + tok + "\ntoken_sha256: " + hex.EncodeToString(sum[:]) + "\n"
+	if out.String() != want {
+		t.Fatalf("output = %q; want %q", out.String(), want)
+	}
+}
+
+func TestHashTokenRejectsTwoArgs(t *testing.T) {
+	var out bytes.Buffer
+	if err := hashToken([]string{"a", "b"}, &out, nil); err == nil {
+		t.Fatal("two tokens: want error")
+	}
+}

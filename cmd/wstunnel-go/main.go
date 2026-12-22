@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"os"
@@ -505,6 +506,21 @@ func newApp() *cli.App {
 					},
 				},
 				Action: runServer,
+			},
+			{
+				Name:  "hash-password",
+				Usage: "print a bcrypt hash for a user's password_hash (reads the password from the terminal or stdin)",
+				Action: func(c *cli.Context) error {
+					return hashPassword(os.Stdin, os.Stdout, stdinIsTerminal(), readTerminalPassword)
+				},
+			},
+			{
+				Name:      "hash-token",
+				Usage:     "print the SHA-256 of a token, or generate a token and print both, for a user's token_sha256",
+				ArgsUsage: "[token]",
+				Action: func(c *cli.Context) error {
+					return hashToken(c.Args().Slice(), os.Stdout, rand.Reader)
+				},
 			},
 		},
 		Action: func(c *cli.Context) error {
