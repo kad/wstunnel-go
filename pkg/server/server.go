@@ -456,6 +456,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Authenticate the user before reading the tunnel token, so an unknown
+	// caller learns nothing about the rules.
+	user, ok := s.rules.AuthenticateRequest(r.Header.Get("Authorization"), r.URL.Path)
+	if !ok {
+		slog.Warn("Authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
+		w.Header().Set("WWW-Authenticate", `Basic realm="wstunnel"`)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	// Extract Sec-WebSocket-Protocol
 	wsProtoHeader := r.Header.Get("Sec-WebSocket-Protocol")
 	parts := strings.Split(wsProtoHeader, ",")
@@ -498,9 +508,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			commonName = r.TLS.PeerCertificates[0].Subject.CommonName
 		}
 		var ok bool
-		rule, ok = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName, "")
+		rule, ok = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName, user)
 		if !ok {
-			slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
+			slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "user", user, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
 			http.Error(w, "Forbidden by restrictions", http.StatusForbidden)
 			return
 		}
