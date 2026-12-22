@@ -280,7 +280,7 @@ Only a `User` match ties a rule to one user. A `PathPrefix` or other match admit
 
 A wrong or missing credential gets `401 Unauthorized` with a `WWW-Authenticate: Basic` challenge. An authenticated user that no restriction admits gets `403 Forbidden by restrictions`. A `users` section with no restrictions denies every tunnel.
 
-Create the stored values with the `hash-password` and `hash-token` subcommands:
+Create the stored values with the `hash-password` and `hash-token` subcommands. The server rejects a `password_hash` that was not made at the cost `hash-password` uses, and a `token_sha256` that is not 64 hex characters, so a hash from another tool will not load:
 
 ```sh
 wstunnel-go hash-password          # prompts for the password, prints a bcrypt hash

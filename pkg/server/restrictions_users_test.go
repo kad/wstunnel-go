@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,19 +33,19 @@ restrictions:
 		Protocol: protocol.LocalProtocol{Tcp: &protocol.TcpProtocol{}},
 	}
 
-	if _, ok := rules.ValidateMatch(claims, "/xyz/fkzl", "", "", "fkzl"); !ok {
+	if _, ok := rules.ValidateMatchUser(claims, "/xyz/fkzl", "", "", "fkzl"); !ok {
 		t.Error("user fkzl: want admitted")
 	}
-	if _, ok := rules.ValidateMatch(claims, "/xyz/fkzl", "", "", "klrk"); ok {
+	if _, ok := rules.ValidateMatchUser(claims, "/xyz/fkzl", "", "", "klrk"); ok {
 		t.Error("user klrk: want rejected")
 	}
-	if _, ok := rules.ValidateMatch(claims, "/xyz/fkzl", "", "", ""); ok {
+	if _, ok := rules.ValidateMatchUser(claims, "/xyz/fkzl", "", "", ""); ok {
 		t.Error("anonymous: want rejected")
 	}
 }
 
 func TestValidateUsersAcceptsGood(t *testing.T) {
-	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestValidateUsersAcceptsGood(t *testing.T) {
 }
 
 func TestValidateUsersRejects(t *testing.T) {
-	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,49 @@ func TestEmptyUsersKeyEnablesAuthAndDeniesEveryone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user, ok := rules.AuthenticateRequest(basicHeader("fkzl:secret"), "/"); ok {
+	if user, ok := rules.AuthenticateRequest(context.Background(), basicHeader("fkzl:secret"), "/"); ok {
 		t.Fatalf("empty users: authenticated %q; want every request refused", user)
+	}
+}
+
+func TestValidateUsersRejectsDotNames(t *testing.T) {
+	for _, name := range []string{".", ".."} {
+		if err := ValidateUsers([]UserConfig{{Name: name, TokenSHA256: strings.Repeat("a", 64)}}); err == nil {
+			t.Errorf("name %q: want error; the mux would normalize its path", name)
+		}
+	}
+}
+
+func TestValidateUsersRejectsNonDefaultCost(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("x"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateUsers([]UserConfig{{Name: "a", PasswordHash: string(hash)}}); err == nil {
+		t.Fatal("cost 4 hash accepted; a dummy at another cost would reveal unknown names")
+	}
+}
+
+func loadRestrictionsDoc(t *testing.T, doc string) error {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadRestrictions(path)
+	return err
+}
+
+func TestLoadRestrictionsRejectsUnknownMatchKey(t *testing.T) {
+	doc := "restrictions:\n  - name: a\n    match:\n      - User2: \"^fkzl$\"\n    allow:\n      - !Tunnel\n        protocol: [Tcp]\n"
+	if err := loadRestrictionsDoc(t, doc); err == nil {
+		t.Fatal("unknown match key accepted; the rule would never match")
+	}
+}
+
+func TestLoadRestrictionsRejectsUnknownAllowKey(t *testing.T) {
+	doc := "restrictions:\n  - name: a\n    match:\n      - Any\n    allow:\n      - !Tunnel\n        protocl: [Tcp]\n"
+	if err := loadRestrictionsDoc(t, doc); err == nil {
+		t.Fatal("misspelled allow key accepted; the protocol check would be dropped")
 	}
 }

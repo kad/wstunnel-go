@@ -39,8 +39,10 @@ var userNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 func ValidateUsers(users []UserConfig) error {
 	seen := make(map[string]bool, len(users))
 	for _, u := range users {
-		if !userNameRe.MatchString(u.Name) {
-			return fmt.Errorf("user %q: name must match [A-Za-z0-9._-]+", u.Name)
+		// "." and ".." are path segments the mux normalizes away, so no Bearer
+		// login under them could ever reach the server.
+		if !userNameRe.MatchString(u.Name) || u.Name == "." || u.Name == ".." {
+			return fmt.Errorf("user %q: name must match [A-Za-z0-9._-]+ and must not be %q or %q", u.Name, ".", "..")
 		}
 		if seen[u.Name] {
 			return fmt.Errorf("user %q: duplicate name", u.Name)
@@ -50,8 +52,15 @@ func ValidateUsers(users []UserConfig) error {
 			return fmt.Errorf("user %q: needs password_hash or token_sha256", u.Name)
 		}
 		if u.PasswordHash != "" {
-			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
+			cost, err := bcrypt.Cost([]byte(u.PasswordHash))
+			if err != nil {
 				return fmt.Errorf("user %q: password_hash is not a bcrypt hash: %w", u.Name, err)
+			}
+			// Unknown names are checked against a dummy hash at the default cost.
+			// Any other cost makes failed logins for known names take a different
+			// time, which would reveal which names exist.
+			if cost != bcrypt.DefaultCost {
+				return fmt.Errorf("user %q: password_hash must use bcrypt cost %d, as hash-password writes", u.Name, bcrypt.DefaultCost)
 			}
 		}
 		if u.TokenSHA256 != "" {

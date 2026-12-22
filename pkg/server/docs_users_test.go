@@ -34,7 +34,7 @@ func TestDocumentedUsersExampleLoads(t *testing.T) {
 		t.Fatal("per-user yaml example is not closed")
 	}
 
-	pass, err := bcrypt.GenerateFromPassword([]byte("example"), bcrypt.MinCost)
+	pass, err := bcrypt.GenerateFromPassword([]byte("example"), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}

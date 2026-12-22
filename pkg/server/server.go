@@ -454,7 +454,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Authenticate the user before reading the tunnel token, so an unknown
 	// caller learns nothing about the rules.
-	user, ok := s.rules.AuthenticateRequest(r.Header.Get("Authorization"), r.URL.Path)
+	user, ok := s.rules.AuthenticateRequest(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
 	if !ok {
 		slog.Warn("Authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
 		writeAuthRequired(w)
@@ -493,6 +493,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	normalizeTunClaims(claims)
+	claims.Owner = user
 
 	// Validate restrictions
 	var rule *RestrictionConfig
@@ -503,7 +504,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			commonName = r.TLS.PeerCertificates[0].Subject.CommonName
 		}
 		var allowed bool
-		rule, allowed = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName, user)
+		rule, allowed = s.rules.ValidateMatchUser(claims, r.URL.Path, auth, commonName, user)
 		if !allowed {
 			slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "user", user, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
 			http.Error(w, "Forbidden by restrictions", http.StatusForbidden)

@@ -76,11 +76,11 @@ func TestNewServerFailsClosedWhenRestrictConfigCannotBeLoaded(t *testing.T) {
 				Remote:   "10.0.0.1",
 				Port:     22,
 			}
-			if _, ok := s.rules.ValidateMatch(claims, "/v1/events", "", "", ""); ok {
+			if _, ok := s.rules.ValidateMatch(claims, "/v1/events", "", ""); ok {
 				t.Fatal("a tunnel was admitted although the restriction file did not load")
 			}
 			tun := &protocol.JwtTunnelConfig{ID: "t", Protocol: protocol.LocalProtocol{Tun: &protocol.TunProtocol{Mtu: 1500}}, Remote: "0.0.0.0"}
-			if _, ok := s.rules.ValidateMatch(tun, "/v1/events", "", "", ""); ok {
+			if _, ok := s.rules.ValidateMatch(tun, "/v1/events", "", ""); ok {
 				t.Fatal("a tun session was admitted although the restriction file did not load")
 			}
 		})
