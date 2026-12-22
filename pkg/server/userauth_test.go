@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -59,9 +60,9 @@ func TestAuthenticateRequest(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			user, ok := rules.AuthenticateRequest(tc.header, tc.path)
+			user, ok := rules.AuthenticateRequest(context.Background(), tc.header, tc.path)
 			if user != tc.wantUser || ok != tc.wantOK {
-				t.Fatalf("AuthenticateRequest(%q, %q) = (%q, %v); want (%q, %v)",
+				t.Fatalf("AuthenticateRequest(context.Background(), %q, %q) = (%q, %v); want (%q, %v)",
 					tc.header, tc.path, user, ok, tc.wantUser, tc.wantOK)
 			}
 		})
@@ -69,10 +70,10 @@ func TestAuthenticateRequest(t *testing.T) {
 }
 
 func TestAuthenticateRequestNoUsers(t *testing.T) {
-	if user, ok := (&RestrictionsRules{}).AuthenticateRequest("", "/"); !ok || user != "" {
+	if user, ok := (&RestrictionsRules{}).AuthenticateRequest(context.Background(), "", "/"); !ok || user != "" {
 		t.Fatalf("no users: got (%q, %v); want (\"\", true)", user, ok)
 	}
-	if user, ok := (*RestrictionsRules)(nil).AuthenticateRequest("", "/"); !ok || user != "" {
+	if user, ok := (*RestrictionsRules)(nil).AuthenticateRequest(context.Background(), "", "/"); !ok || user != "" {
 		t.Fatalf("nil rules: got (%q, %v); want (\"\", true)", user, ok)
 	}
 }
@@ -96,7 +97,7 @@ func TestBcryptCompareIsBounded(t *testing.T) {
 	bcryptSlots <- struct{}{} // hold the only slot
 	done := make(chan struct{})
 	go func() {
-		rules.AuthenticateRequest(basic("fkzl:secret"), "/")
+		rules.AuthenticateRequest(context.Background(), basic("fkzl:secret"), "/")
 		close(done)
 	}()
 	select {
@@ -109,5 +110,51 @@ func TestBcryptCompareIsBounded(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("compare did not run after the slot was released")
+	}
+}
+
+func TestBearerRejectsEmptyToken(t *testing.T) {
+	empty := sha256.Sum256(nil)
+	rules := &RestrictionsRules{Users: []UserConfig{{Name: "fkzl", TokenSHA256: hex.EncodeToString(empty[:])}}}
+	for _, h := range []string{"Bearer", "Bearer   "} {
+		if user, ok := rules.AuthenticateRequest(context.Background(), h, "/xyz/fkzl"); ok {
+			t.Fatalf("header %q authenticated as %q; an empty token must never match", h, user)
+		}
+	}
+}
+
+func TestBearerIgnoresEmptyPathSegments(t *testing.T) {
+	rules := testUserRules(t)
+	for _, p := range []string{"/xyz/fkzl//events", "/xyz/fkzl/"} {
+		if user, ok := rules.AuthenticateRequest(context.Background(), "Bearer tok", p); !ok || user != "fkzl" {
+			t.Fatalf("path %q: got (%q, %v); want (\"fkzl\", true)", p, user, ok)
+		}
+	}
+}
+
+// A canceled request must not keep waiting for a bcrypt slot, or abandoned
+// requests pile up behind a flood.
+func TestBcryptWaitEndsWhenRequestIsCanceled(t *testing.T) {
+	old := bcryptSlots
+	bcryptSlots = make(chan struct{}, 1)
+	defer func() { bcryptSlots = old }()
+	rules := testUserRules(t)
+
+	bcryptSlots <- struct{}{} // hold the only slot
+	defer func() { <-bcryptSlots }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool)
+	go func() {
+		_, ok := rules.AuthenticateRequest(ctx, basic("fkzl:secret"), "/")
+		done <- ok
+	}()
+	cancel()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("canceled request authenticated")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled request still waiting for a bcrypt slot")
 	}
 }

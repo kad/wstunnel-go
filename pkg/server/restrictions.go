@@ -45,6 +45,9 @@ type MatchConfig struct {
 }
 
 func (m *MatchConfig) UnmarshalYAML(value *yaml.Node) error {
+	if err := checkMappingKeys(value, "PathPrefix", "Authorization", "ClientCommonName", "User"); err != nil {
+		return err
+	}
 	var s string
 	if err := value.Decode(&s); err == nil {
 		if s == "Any" {
@@ -100,6 +103,16 @@ type AllowConfig struct {
 }
 
 func (a *AllowConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Tag == "!Tunnel" {
+		if err := checkMappingKeys(value, "protocol", "port", "host", "cidr"); err != nil {
+			return err
+		}
+	}
+	if value.Tag == "!ReverseTunnel" {
+		if err := checkMappingKeys(value, "protocol", "port", "port_mapping", "cidr", "unix_path"); err != nil {
+			return err
+		}
+	}
 	if value.Tag == "!Tunnel" {
 		a.Tunnel = &AllowTunnelConfig{}
 		return value.Decode(a.Tunnel)
@@ -208,25 +221,25 @@ func LoadRestrictions(path string) (*RestrictionsRules, error) {
 	return rules, nil
 }
 
-// ValidateMatch returns the restriction which admitted
+// ValidateMatchUser returns the restriction which admitted
 // the tunnel. The rule is nil when no restrictions are configured and no users
 // are configured. A users section without restrictions denies everything: the
 // operator asked for per-user policy and wrote none.
-func (r *RestrictionsRules) ValidateMatch(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string, user string) (*RestrictionConfig, bool) {
+func (r *RestrictionsRules) ValidateMatchUser(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string, user string) (*RestrictionConfig, bool) {
 	if r == nil || (len(r.Restrictions) == 0 && !r.authEnabled()) {
 		return nil, true
 	}
 
 	for i := range r.Restrictions {
 		restr := &r.Restrictions[i]
-		if restr.Matches(path, auth, commonName, user) && restr.Allows(claims) {
+		if restr.MatchesUser(path, auth, commonName, user) && restr.Allows(claims) {
 			return restr, true
 		}
 	}
 	return nil, false
 }
 
-func (rc *RestrictionConfig) Matches(path string, auth string, commonName string, user string) bool {
+func (rc *RestrictionConfig) MatchesUser(path string, auth string, commonName string, user string) bool {
 	for _, m := range rc.Match {
 		if m.Any {
 			return true
@@ -417,4 +430,39 @@ func getProtoName(p protocol.LocalProtocol) string {
 		return "Tun"
 	}
 	return "Unknown"
+}
+
+// ValidateMatch is ValidateMatchUser for a request with no authenticated user.
+func (r *RestrictionsRules) ValidateMatch(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string) (*RestrictionConfig, bool) {
+	return r.ValidateMatchUser(claims, path, auth, commonName, "")
+}
+
+// Matches is MatchesUser for a request with no authenticated user.
+func (rc *RestrictionConfig) Matches(path string, auth string, commonName string) bool {
+	return rc.MatchesUser(path, auth, commonName, "")
+}
+
+// Validate reports whether any restriction admits the tunnel.
+func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string) bool {
+	_, ok := r.ValidateMatch(claims, path, auth, commonName)
+	return ok
+}
+
+// checkMappingKeys rejects keys the decoder does not know. The custom decoders
+// decode through yaml.Node, which does not inherit KnownFields, so a misspelled
+// key would otherwise be dropped and its check silently skipped.
+func checkMappingKeys(n *yaml.Node, allowed ...string) error {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	known := make(map[string]bool, len(allowed))
+	for _, k := range allowed {
+		known[k] = true
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if key := n.Content[i].Value; !known[key] {
+			return fmt.Errorf("line %d: unknown key %q", n.Content[i].Line, key)
+		}
+	}
+	return nil
 }

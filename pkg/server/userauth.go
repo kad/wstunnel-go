@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,19 +14,24 @@ import (
 
 // bcryptSlots bounds concurrent bcrypt compares. Each costs tens of milliseconds
 // of CPU, so an unauthenticated flood of Basic headers would otherwise saturate
-// every core. Excess requests wait for a slot.
+// every core. Requests beyond the limit wait for a slot, and stop waiting when
+// their request is canceled.
 var bcryptSlots = make(chan struct{}, runtime.NumCPU())
 
-func compareBcrypt(hash, password []byte) error {
-	bcryptSlots <- struct{}{}
+func compareBcrypt(ctx context.Context, hash, password []byte) error {
+	select {
+	case bcryptSlots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	defer func() { <-bcryptSlots }()
 	return bcrypt.CompareHashAndPassword(hash, password)
 }
 
 // dummyBcrypt returns the hash compared when the user does not exist, so a
 // failed Basic login costs the same time whether or not the name is known. It
-// is built on first use, not at process start. The cost must match the cost of
-// real password hashes; hash-password writes DefaultCost.
+// is built on first use, not at process start. ValidateUsers requires every
+// password hash to use DefaultCost, which is the cost of this dummy.
 var (
 	dummyOnce sync.Once
 	dummyHash []byte
@@ -45,8 +51,9 @@ func dummyBcrypt() []byte {
 // AuthenticateRequest checks the request's credentials against the users
 // section. Basic takes the user name from the header. Bearer takes it from the
 // last non-empty path segment. With no users configured there is nothing to
-// check and the request passes with an empty name.
-func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string, bool) {
+// check and the request passes with an empty name. A canceled ctx fails the
+// request without running a compare.
+func (r *RestrictionsRules) AuthenticateRequest(ctx context.Context, authHeader, path string) (string, bool) {
 	if r == nil || !r.authEnabled() {
 		return "", true
 	}
@@ -56,7 +63,7 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 	case strings.EqualFold(scheme, "Basic"):
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 		if err != nil {
-			_ = compareBcrypt(dummyBcrypt(), nil)
+			_ = compareBcrypt(ctx, dummyBcrypt(), nil)
 			return "", false
 		}
 		name, password, found := strings.Cut(string(raw), ":")
@@ -67,13 +74,17 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 			hash = []byte(u.PasswordHash)
 		}
 		// The compare runs for unknown names too, so timing does not reveal them.
-		err = compareBcrypt(hash, []byte(password))
+		err = compareBcrypt(ctx, hash, []byte(password))
 		if !known || err != nil {
 			return "", false
 		}
 		return u.Name, true
 
 	case strings.EqualFold(scheme, "Bearer"):
+		// An empty token is never a credential, even if its digest is stored.
+		if value == "" {
+			return "", false
+		}
 		u := r.findUser(lastPathSegment(path))
 		if u == nil || u.TokenSHA256 == "" {
 			return "", false
@@ -99,13 +110,22 @@ func (r *RestrictionsRules) findUser(name string) *UserConfig {
 	return nil
 }
 
-// lastPathSegment returns the user name carried in a URL path. The name is the
-// last non-empty segment, after dropping a trailing "events": the Go client
-// always requests "/<prefix>/events", so "/xyz/fkzl/events" names "fkzl".
+// lastPathSegment returns the user name carried in a URL path. Empty segments
+// are skipped, so "/xyz/fkzl//events" and "/xyz/fkzl/" both name "fkzl". The
+// last segment "events" is dropped first: the Go client always requests
+// "/<prefix>/events".
 func lastPathSegment(path string) string {
-	segs := strings.Split(strings.Trim(path, "/"), "/")
+	var segs []string
+	for _, s := range strings.Split(path, "/") {
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
 	if len(segs) > 1 && segs[len(segs)-1] == "events" {
 		segs = segs[:len(segs)-1]
+	}
+	if len(segs) == 0 {
+		return ""
 	}
 	return segs[len(segs)-1]
 }

@@ -103,7 +103,7 @@ restrictions:
         protocol: [Tun]
 `)
 	claims := &protocol.JwtTunnelConfig{Protocol: protocol.LocalProtocol{Tun: &protocol.TunProtocol{Mtu: 1500}}}
-	rule, ok := rules.ValidateMatch(claims, "/v1/events", "", "", "")
+	rule, ok := rules.ValidateMatch(claims, "/v1/events", "", "")
 	if !ok || rule == nil {
 		t.Fatalf("ValidateMatch = %v, %v; want the tun-only rule", rule, ok)
 	}
@@ -129,11 +129,11 @@ restrictions:
         protocol: [Tun]
 `)
 	claims := &protocol.JwtTunnelConfig{Protocol: protocol.LocalProtocol{Tun: &protocol.TunProtocol{}}}
-	rule, ok := rules.ValidateMatch(claims, "/", "", "", "")
+	rule, ok := rules.ValidateMatch(claims, "/", "", "")
 	if !ok || rule == nil || rule.Name != "tun" {
 		t.Fatalf("ValidateMatch = %+v, %v; want rule \"tun\"", rule, ok)
 	}
-	if rule, ok := (*RestrictionsRules)(nil).ValidateMatch(claims, "/", "", "", ""); !ok || rule != nil {
+	if rule, ok := (*RestrictionsRules)(nil).ValidateMatch(claims, "/", "", ""); !ok || rule != nil {
 		t.Fatalf("nil rules ValidateMatch = %v, %v; want nil, true", rule, ok)
 	}
 }
@@ -152,7 +152,7 @@ func tunClaim(remote string, port uint16) *protocol.JwtTunnelConfig {
 func admitAndAuthorize(t *testing.T, s *Server, claims *protocol.JwtTunnelConfig, network, dst string) (admitted, flowOK bool) {
 	t.Helper()
 	normalizeTunClaims(claims)
-	rule, ok := s.rules.ValidateMatch(claims, "/v1/events", "", "", "")
+	rule, ok := s.rules.ValidateMatch(claims, "/v1/events", "", "")
 	if !ok {
 		return false, false
 	}
