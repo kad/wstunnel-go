@@ -286,7 +286,10 @@ Create the stored values with the `hash-password` and `hash-token` subcommands:
 wstunnel-go hash-password          # prompts for the password, prints a bcrypt hash
 wstunnel-go hash-token             # generates a token, prints the token and its SHA-256
 wstunnel-go hash-token MYTOKEN     # prints only the SHA-256 of an existing token
+wstunnel-go basic-header fkzl      # prints the Basic header for user fkzl, prompts for the password
 ```
+
+`basic-header` prints the whole `Authorization` value, so the client can use it as is. The password is read with echo off on a terminal, or from stdin when piped.
 
 Give generated tokens to the user once. Do not pass a token on the command line if shell history is a concern, and use the generate form instead.
 
@@ -301,7 +304,7 @@ Notes:
 
 The Go client sends the credential from `http_upgrade_credentials` on every connection. Use one of the two forms that match the server's user.
 
-Basic: the user name and password come from the header. Replace the placeholder with `base64` of `user:password`:
+Basic: the user name and password come from the header. Run `wstunnel-go basic-header fkzl` and paste its output as the value, or replace the placeholder with `base64` of `user:password` yourself:
 
 ```yaml
 mode: client
