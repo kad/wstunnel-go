@@ -240,7 +240,7 @@ restrictions:
         port: ["20000..20100"]
 ```
 
-`match` entries accept either `Any` or regex-based fields such as `PathPrefix`, `Authorization`, and `ClientCommonName`.
+`match` entries accept either `Any` or regex-based fields such as `PathPrefix`, `Authorization`, `ClientCommonName`, and `User`. `User` matches the name of a user authenticated by the `users` section (see [Per-user authentication](#per-user-authentication)).
 
 `allow` entries must use tagged YAML objects:
 
@@ -248,6 +248,74 @@ restrictions:
 - `!ReverseTunnel` for reverse listeners (`ReverseTcp`, `ReverseUnix`, and related reverse tunnel protocol names)
 
 Use `restrict_config` when simple `restrict_to` lists are not expressive enough.
+
+### Per-user authentication
+
+The restrictions file can also name users in a `users` section. Each user has a password, a token, or both. Rules then match the authenticated user with `User`:
+
+```yaml
+users:
+  - name: fkzl
+    password_hash: "<output of hash-password>"
+    token_sha256: "<output of hash-token>"
+
+restrictions:
+  - name: fkzl-ssh
+    match:
+      - User: "^fkzl$"
+    allow:
+      - !Tunnel
+        protocol: [tcp]
+        port: ["22"]
+```
+
+Clients send one of two `Authorization` headers:
+
+- `Basic base64(user:password)`. The user name comes from the header. The URL path is not used to identify the user.
+- `Bearer <token>`. The user name is the last path segment, so `/xyz/fkzl` identifies `fkzl`.
+
+A wrong or missing credential gets `401 Unauthorized` with a `WWW-Authenticate: Basic` challenge. An authenticated user that no restriction admits gets `403 Forbidden by restrictions`. A `users` section with no restrictions denies every tunnel.
+
+Create the stored values with the `hash-password` and `hash-token` subcommands:
+
+```sh
+wstunnel-go hash-password          # prompts for the password, prints a bcrypt hash
+wstunnel-go hash-token             # generates a token, prints the token and its SHA-256
+wstunnel-go hash-token MYTOKEN     # prints only the SHA-256 of an existing token
+```
+
+Give generated tokens to the user once. Do not pass a token on the command line if shell history is a concern, and use the generate form instead.
+
+Notes:
+
+- This is a Go-only feature. The Rust `wstunnel` does not support these headers.
+- Credentials are verified on every connection. Secrets and the `Authorization` header are never logged.
+- Use TLS. Basic and Bearer credentials are sent in headers, so they must not travel over plain `http://` or `ws://` on an untrusted network.
+- Users are read from the `restrict_config` file only. The Caddy module's inline restrictions do not carry a `users` section yet.
+
+#### Client examples
+
+The Go client sends the credential from `http_upgrade_credentials` on every connection. Use one of the two forms that match the server's user.
+
+Basic: the user name and password come from the header. Replace the placeholder with `base64` of `user:password`:
+
+```yaml
+mode: client
+client:
+  remote_addr: wss://tunnel.example.com
+  http_upgrade_path_prefix: v1
+  http_upgrade_credentials: "Basic <base64 of user:password>"
+```
+
+Bearer: the token is sent as is. The Go client requests `/<prefix>/events`, so a prefix of `xyz/fkzl` names the user `fkzl`:
+
+```yaml
+mode: client
+client:
+  remote_addr: wss://tunnel.example.com
+  http_upgrade_path_prefix: xyz/fkzl
+  http_upgrade_credentials: "Bearer <token from hash-token>"
+```
 
 ### Tun sessions
 
