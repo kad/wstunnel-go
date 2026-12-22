@@ -6,20 +6,30 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-// dummyBcryptHash is compared when the user does not exist, so a failed Basic
-// login costs the same time whether or not the name is known. The cost must
-// match the cost of real password hashes.
-var dummyBcryptHash = func() []byte {
-	h, err := bcrypt.GenerateFromPassword([]byte("wstunnel-dummy"), bcrypt.DefaultCost)
-	if err != nil {
-		panic(err)
-	}
-	return h
-}()
+// dummyBcrypt returns the hash compared when the user does not exist, so a
+// failed Basic login costs the same time whether or not the name is known. It
+// is built on first use, not at process start. The cost must match the cost of
+// real password hashes; hash-password writes DefaultCost.
+var (
+	dummyOnce sync.Once
+	dummyHash []byte
+)
+
+func dummyBcrypt() []byte {
+	dummyOnce.Do(func() {
+		h, err := bcrypt.GenerateFromPassword([]byte("wstunnel-dummy"), bcrypt.DefaultCost)
+		if err != nil {
+			panic(err)
+		}
+		dummyHash = h
+	})
+	return dummyHash
+}
 
 // AuthenticateRequest checks the request's credentials against the users
 // section. Basic takes the user name from the header. Bearer takes it from the
@@ -35,13 +45,13 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 	case strings.EqualFold(scheme, "Basic"):
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 		if err != nil {
-			_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, nil)
+			_ = bcrypt.CompareHashAndPassword(dummyBcrypt(), nil)
 			return "", false
 		}
 		name, password, found := strings.Cut(string(raw), ":")
 		u := r.findUser(name)
 		if !found || u == nil || u.PasswordHash == "" {
-			_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
+			_ = bcrypt.CompareHashAndPassword(dummyBcrypt(), []byte(password))
 			return "", false
 		}
 		if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
@@ -58,7 +68,7 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 		if err != nil {
 			return "", false
 		}
-		sum := sha256.Sum256([]byte(value))
+		sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
 		if !hmac.Equal(sum[:], want) {
 			return "", false
 		}
@@ -79,9 +89,13 @@ func (r *RestrictionsRules) findUser(name string) *UserConfig {
 	return nil
 }
 
-// lastPathSegment returns the last non-empty segment of a URL path, so
-// "/xyz/fkzl/" names "fkzl".
+// lastPathSegment returns the user name carried in a URL path. The name is the
+// last non-empty segment, after dropping a trailing "events": the Go client
+// always requests "/<prefix>/events", so "/xyz/fkzl/events" names "fkzl".
 func lastPathSegment(path string) string {
 	segs := strings.Split(strings.Trim(path, "/"), "/")
+	if len(segs) > 1 && segs[len(segs)-1] == "events" {
+		segs = segs[:len(segs)-1]
+	}
 	return segs[len(segs)-1]
 }

@@ -507,6 +507,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if user != "" {
+		slog.Info("User admitted", "user", user, "tunnel_id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port)
+	}
 	if err := s.admitTun(claims); err != nil {
 		slog.Warn("Tunnel rejected", "tunnel_id", claims.ID, "err", err)
 		http.Error(w, err.Error(), tunAdmitStatus(err))
