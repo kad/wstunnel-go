@@ -121,7 +121,11 @@ type Server struct {
 // embedding callers use it to refuse to start instead of serving.
 func ValidateConfig(config Config) error {
 	if config.RestrictConfig != "" {
-		if _, err := LoadRestrictions(config.RestrictConfig); err != nil {
+		rules, err := LoadRestrictions(config.RestrictConfig)
+		if err != nil {
+			return fmt.Errorf("restrict_config %q: %w", config.RestrictConfig, err)
+		}
+		if err := ValidateUsers(rules.Users); err != nil {
 			return fmt.Errorf("restrict_config %q: %w", config.RestrictConfig, err)
 		}
 	}
@@ -486,7 +490,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			commonName = r.TLS.PeerCertificates[0].Subject.CommonName
 		}
 		var ok bool
-		rule, ok = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName)
+		rule, ok = s.rules.ValidateMatch(claims, r.URL.Path, auth, commonName, "")
 		if !ok {
 			slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
 			http.Error(w, "Forbidden by restrictions", http.StatusForbidden)
