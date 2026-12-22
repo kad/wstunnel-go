@@ -45,6 +45,8 @@ func readPassword(in io.Reader, isTerminal bool, readSecret func() ([]byte, erro
 		}
 		pw = []byte(strings.TrimRight(line, "\r\n"))
 	}
+	// Trailing whitespace is not part of the password, on either input path.
+	pw = []byte(strings.TrimRight(string(pw), " \t\r\n"))
 	if len(pw) == 0 {
 		return nil, errors.New("empty password")
 	}

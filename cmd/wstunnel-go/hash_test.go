@@ -118,3 +118,20 @@ func TestBasicCredentialRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+
+// Trailing whitespace from echo or a file is not part of the password, on
+// either input path, so hash-password and basic-header agree on the value.
+func TestReadPasswordTrimsTrailingWhitespace(t *testing.T) {
+	pw, err := readPassword(strings.NewReader("pass  \t\r\n"), false, nil)
+	if err != nil || string(pw) != "pass" {
+		t.Fatalf("piped: readPassword = %q, %v; want \"pass\"", pw, err)
+	}
+	typed := func() ([]byte, error) { return []byte("typed \t"), nil }
+	pw, err = readPassword(strings.NewReader(""), true, typed)
+	if err != nil || string(pw) != "typed" {
+		t.Fatalf("terminal: readPassword = %q, %v; want \"typed\"", pw, err)
+	}
+	if _, err := readPassword(strings.NewReader("  \t\n"), false, nil); err == nil {
+		t.Fatal("whitespace-only password: want error")
+	}
+}
