@@ -135,3 +135,12 @@ func TestReadPasswordTrimsTrailingWhitespace(t *testing.T) {
 		t.Fatal("whitespace-only password: want error")
 	}
 }
+
+func TestHashTokenRejectsEmpty(t *testing.T) {
+	for _, tok := range []string{"", "   "} {
+		var out bytes.Buffer
+		if err := hashToken([]string{tok}, &out, nil); err == nil {
+			t.Errorf("token %q: want error; an empty token would be a credential anyone can reproduce", tok)
+		}
+	}
+}

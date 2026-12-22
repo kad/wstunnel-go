@@ -96,6 +96,9 @@ func hashToken(args []string, out io.Writer, random io.Reader) error {
 		_, err := fmt.Fprintf(out, "token: %s\ntoken_sha256: %s\n", tok, server.TokenSHA256(tok))
 		return err
 	case 1:
+		if strings.TrimSpace(args[0]) == "" {
+			return errors.New("token must not be empty: an empty token is a credential anyone can reproduce")
+		}
 		_, err := fmt.Fprintln(out, server.TokenSHA256(args[0]))
 		return err
 	default:
