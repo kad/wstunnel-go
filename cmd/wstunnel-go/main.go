@@ -618,6 +618,9 @@ func runClient(c *cli.Context) error {
 }
 
 func startClient(c *cli.Context, config *client.Config) error {
+	if err := client.ValidateConfig(*config); err != nil {
+		return err
+	}
 	wstClient := client.NewClient(*config)
 	hasTunnels := false
 
