@@ -262,6 +262,9 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 			return
 		}
 	}
+	if request.user != "" {
+		slog.Info("User admitted", "user", request.user, "tunnel_id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port)
+	}
 	if err := w.server.admitTun(claims); err != nil {
 		slog.Warn("WebTransport stream rejected", "tunnel_id", claims.ID, "err", err)
 		return

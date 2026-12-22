@@ -1,6 +1,8 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,5 +77,16 @@ func TestValidateUsersRejects(t *testing.T) {
 		if err := ValidateUsers(users); err == nil {
 			t.Errorf("%s: want error", name)
 		}
+	}
+}
+
+func TestValidateConfigRejectsPlainPasswordHash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	doc := "users:\n  - name: fkzl\n    password_hash: plain\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateConfig(Config{RestrictConfig: path}); err == nil {
+		t.Fatal("ValidateConfig accepted a plain-text password_hash; want an error at startup")
 	}
 }
