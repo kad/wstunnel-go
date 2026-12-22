@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -61,6 +62,11 @@ func ValidateUsers(users []UserConfig) error {
 			// time, which would reveal which names exist.
 			if cost != bcrypt.DefaultCost {
 				return fmt.Errorf("user %q: password_hash must use bcrypt cost %d, as hash-password writes", u.Name, bcrypt.DefaultCost)
+			}
+			// bcrypt.Cost reads only the header, so a bad salt passes it. A compare
+			// tells a malformed hash from a password mismatch, which is expected.
+			if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), nil); err != nil && !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+				return fmt.Errorf("user %q: password_hash is not usable: %w", u.Name, err)
 			}
 		}
 		if u.TokenSHA256 != "" {
