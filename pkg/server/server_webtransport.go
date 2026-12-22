@@ -46,9 +46,23 @@ type webTransportRequest struct {
 	path       string
 	auth       string
 	commonName string
+	user       string
 }
 
 const webTransportAuthTimeout = 10 * time.Second
+
+// authenticate checks the request's credentials against the users section. On
+// failure it writes the 401 response itself and returns false.
+func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Request) (string, bool) {
+	user, ok := w.server.rules.AuthenticateRequest(r.Header.Get("Authorization"), r.URL.Path)
+	if !ok {
+		slog.Warn("WebTransport authentication failed", "path", r.URL.Path, "client", r.RemoteAddr)
+		rw.Header().Set("WWW-Authenticate", `Basic realm="wstunnel"`)
+		http.Error(rw, "Unauthorized", http.StatusUnauthorized)
+		return "", false
+	}
+	return user, true
+}
 
 // webTransportCloseWait bounds how long Close waits for Serve to return.
 const webTransportCloseWait = 5 * time.Second
@@ -123,9 +137,15 @@ func (w *WebTransportServer) Start(bindAddr string, tlsConfig *tls.Config) error
 			}
 		}
 
+		// Authenticate before Upgrade, so a rejected client gets no session.
+		user, ok := w.authenticate(rw, r)
+		if !ok {
+			return
+		}
 		request := webTransportRequest{
 			path: r.URL.Path,
 			auth: r.Header.Get("Authorization"),
+			user: user,
 		}
 		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 			request.commonName = r.TLS.PeerCertificates[0].Subject.CommonName
@@ -236,7 +256,7 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 	var rule *RestrictionConfig
 	if w.server.rules != nil {
 		var ok bool
-		rule, ok = w.server.rules.ValidateMatch(claims, request.path, request.auth, request.commonName, "")
+		rule, ok = w.server.rules.ValidateMatch(claims, request.path, request.auth, request.commonName, request.user)
 		if !ok {
 			slog.Warn("WebTransport access restricted", "dest", destAddr, "port", destPort)
 			return
