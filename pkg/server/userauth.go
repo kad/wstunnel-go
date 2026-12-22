@@ -4,11 +4,23 @@ import (
 	"crypto/hmac"
 	"encoding/base64"
 	"encoding/hex"
+	"runtime"
 	"strings"
 	"sync"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+// bcryptSlots bounds concurrent bcrypt compares. Each costs tens of milliseconds
+// of CPU, so an unauthenticated flood of Basic headers would otherwise saturate
+// every core. Excess requests wait for a slot.
+var bcryptSlots = make(chan struct{}, runtime.NumCPU())
+
+func compareBcrypt(hash, password []byte) error {
+	bcryptSlots <- struct{}{}
+	defer func() { <-bcryptSlots }()
+	return bcrypt.CompareHashAndPassword(hash, password)
+}
 
 // dummyBcrypt returns the hash compared when the user does not exist, so a
 // failed Basic login costs the same time whether or not the name is known. It
@@ -44,7 +56,7 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 	case strings.EqualFold(scheme, "Basic"):
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 		if err != nil {
-			_ = bcrypt.CompareHashAndPassword(dummyBcrypt(), nil)
+			_ = compareBcrypt(dummyBcrypt(), nil)
 			return "", false
 		}
 		name, password, found := strings.Cut(string(raw), ":")
@@ -55,7 +67,7 @@ func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string
 			hash = []byte(u.PasswordHash)
 		}
 		// The compare runs for unknown names too, so timing does not reveal them.
-		err = bcrypt.CompareHashAndPassword(hash, []byte(password))
+		err = compareBcrypt(hash, []byte(password))
 		if !known || err != nil {
 			return "", false
 		}
