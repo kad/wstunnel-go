@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"regexp"
@@ -15,6 +18,16 @@ import (
 type RestrictionsRules struct {
 	Restrictions []RestrictionConfig `yaml:"restrictions"`
 	Users        []UserConfig        `yaml:"users"`
+
+	// usersKeyPresent is set when the file has a users key, even an empty one.
+	// That turns authentication on, so an empty list refuses every request.
+	usersKeyPresent bool
+}
+
+// authEnabled reports whether requests must authenticate against the users
+// section.
+func (r *RestrictionsRules) authEnabled() bool {
+	return r.usersKeyPresent || len(r.Users) > 0
 }
 
 type RestrictionConfig struct {
@@ -177,9 +190,18 @@ func LoadRestrictions(path string) (*RestrictionsRules, error) {
 		return nil, err
 	}
 	rules := &RestrictionsRules{}
-	if err := yaml.Unmarshal(data, rules); err != nil {
+	// KnownFields makes a misspelled key, such as "user:", an error rather than
+	// a silent gap in the policy.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(rules); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+	var top map[string]any
+	if err := yaml.Unmarshal(data, &top); err != nil {
+		return nil, err
+	}
+	_, rules.usersKeyPresent = top["users"]
 	return rules, nil
 }
 
@@ -193,7 +215,7 @@ func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path stri
 // are configured. A users section without restrictions denies everything: the
 // operator asked for per-user policy and wrote none.
 func (r *RestrictionsRules) ValidateMatch(claims *protocol.JwtTunnelConfig, path string, auth string, commonName string, user string) (*RestrictionConfig, bool) {
-	if r == nil || (len(r.Restrictions) == 0 && len(r.Users) == 0) {
+	if r == nil || (len(r.Restrictions) == 0 && !r.authEnabled()) {
 		return nil, true
 	}
 

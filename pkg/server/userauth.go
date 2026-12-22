@@ -36,7 +36,7 @@ func dummyBcrypt() []byte {
 // last non-empty path segment. With no users configured there is nothing to
 // check and the request passes with an empty name.
 func (r *RestrictionsRules) AuthenticateRequest(authHeader, path string) (string, bool) {
-	if r == nil || len(r.Users) == 0 {
+	if r == nil || !r.authEnabled() {
 		return "", true
 	}
 
