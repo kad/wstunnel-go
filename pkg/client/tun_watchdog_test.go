@@ -180,7 +180,8 @@ func TestRunTunDropsSilentPeerUnderUploadLoad(t *testing.T) {
 			}()
 			defer func() {
 				cancel()
-				<-done
+				drained := <-done
+				_ = drained
 				close(stopFlood)
 				_ = hostEnd.Close()
 				<-floodDone

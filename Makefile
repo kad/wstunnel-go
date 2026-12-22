@@ -6,7 +6,7 @@ APP_NAME ?= wstunnel-go
 BIN_DIR ?= ./bin
 GO_BUILD_LDFLAGS ?= -ldflags="-s -w"
 # Keep in sync with .github/workflows/{ci,release}.yml so local lint matches CI.
-GOLANGCI_LINT_VERSION ?= v2.14.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 
 .PHONY: all
 all: build ## Build the application (default)

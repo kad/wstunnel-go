@@ -205,7 +205,9 @@ func Serve(ctx context.Context, pc PacketConn, opts Options) error {
 	cancel()
 	_ = pc.Close()
 	for ; pumps > 0; pumps-- {
-		<-errc
+		// the first pump error is already in err
+		drained := <-errc
+		_ = drained
 	}
 	stackOwned = true
 	s.Close()
