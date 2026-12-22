@@ -274,7 +274,7 @@ Clients send one of two `Authorization` headers:
 - `Basic base64(user:password)`. The user name comes from the header. The URL path is not used to identify the user.
 - `Bearer <token>`. The user name is the last path segment. A trailing `events` is ignored, because the Go client requests `/<prefix>/events`, so `/xyz/fkzl` and `/xyz/fkzl/events` both identify `fkzl`.
 
-The Go client sends either header from `http_upgrade_credentials`.
+The Go client sends either header from `http_upgrade_credentials`. A Bearer credential needs `http_upgrade_path_prefix`, because the user name comes from the path. The client refuses to start without it.
 
 Only a `User` match ties a rule to one user. A `PathPrefix` or other match admits any authenticated user, because Basic ignores the path. Write per-user rules with `User` alone.
 
