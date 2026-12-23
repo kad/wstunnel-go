@@ -112,7 +112,9 @@ func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path s
 	case strings.EqualFold(scheme, "Basic"):
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 		if err != nil {
-			_ = compareBcrypt(ctx, dummyBcrypt(), nil)
+			if err := compareBcrypt(ctx, dummyBcrypt(), nil); errors.Is(err, ErrAuthBusy) || ctx.Err() != nil {
+				return "", err
+			}
 			return "", ErrAuthFailed
 		}
 		name, password, found := strings.Cut(string(raw), ":")

@@ -503,19 +503,19 @@ func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	var raw struct {
-		Restrictions []*yaml.Node `yaml:"restrictions"`
-		Users        []*yaml.Node `yaml:"users"`
+		Restrictions []yaml.Node `yaml:"restrictions"`
+		Users        []yaml.Node `yaml:"users"`
 	}
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
-	for _, n := range raw.Restrictions {
-		if err := checkKeys(n, "name", "match", "allow"); err != nil {
+	for i := range raw.Restrictions {
+		if err := checkKeys(&raw.Restrictions[i], "name", "match", "allow"); err != nil {
 			return err
 		}
 	}
-	for _, n := range raw.Users {
-		if err := checkKeys(n, "name", "password_hash", "token_sha256"); err != nil {
+	for i := range raw.Users {
+		if err := checkKeys(&raw.Users[i], "name", "password_hash", "token_sha256"); err != nil {
 			return err
 		}
 	}
