@@ -69,3 +69,23 @@ func TestAuthErrorResponses(t *testing.T) {
 		t.Fatalf("canceled client got a body: %q", rec.Body.String())
 	}
 }
+
+func TestMalformedBasicPreservesBusyAndCancel(t *testing.T) {
+	r := hardeningRules(t)
+	for i := 0; i < cap(bcryptAdmit); i++ {
+		bcryptAdmit <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for len(bcryptAdmit) > 0 {
+			<-bcryptAdmit
+		}
+	})
+	if _, err := r.Authenticate(context.Background(), "Basic !!not-base64", "/"); !errors.Is(err, ErrAuthBusy) {
+		t.Fatalf("malformed Basic on a full server: err = %v, want ErrAuthBusy", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.Authenticate(ctx, "Basic !!not-base64", "/"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("malformed Basic canceled: err = %v, want context.Canceled", err)
+	}
+}
