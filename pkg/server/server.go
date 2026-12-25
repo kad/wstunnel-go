@@ -102,8 +102,10 @@ type Server struct {
 
 	// backends are the started external providers. acct reports sessions to
 	// those of them that record them.
-	backends []auth.Backend
-	acct     *tracker
+	backends     []auth.Backend
+	acct         *tracker
+	backendsOnce sync.Once
+	backendsErr  error
 
 	tunFlowSlots    chan struct{} // shared by all tun sessions
 	tunSessionSlots chan struct{}
@@ -287,8 +289,47 @@ func (s *Server) Close() error {
 		s.cancel()
 		s.rvMgr.Close()
 		s.closeErr = s.wtServer.Close()
+		// Sessions that are still running report their end when it comes, so
+		// the providers stay open until the last one has.
+		s.acct.whenIdle(func() {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), backendCloseWait)
+				defer cancel()
+				if err := s.closeBackends(ctx); err != nil {
+					slog.Warn("Auth provider did not close cleanly", "err", err)
+				}
+			}()
+		})
 	})
 	return s.closeErr
+}
+
+// backendCloseWait bounds flushing what a provider still has queued.
+const backendCloseWait = 10 * time.Second
+
+// Shutdown is Close for a process that is exiting: the sessions still open are
+// reported as ended now, and the providers are flushed, until ctx ends.
+func (s *Server) Shutdown(ctx context.Context) error {
+	err := s.Close()
+	s.acct.endAll(auth.CauseAdminReboot)
+	return errors.Join(err, s.closeBackends(ctx))
+}
+
+// HasAccounting reports whether sessions are recorded, so that a caller knows to
+// end the process with Shutdown.
+func (s *Server) HasAccounting() bool {
+	return s.acct != nil && len(s.acct.sinks) > 0
+}
+
+func (s *Server) closeBackends(ctx context.Context) error {
+	s.backendsOnce.Do(func() {
+		var errs []error
+		for _, b := range s.backends {
+			errs = append(errs, b.Close(ctx))
+		}
+		s.backendsErr = errors.Join(errs...)
+	})
+	return s.backendsErr
 }
 
 // parseJWTClaims verifies the token and returns its claims. It refuses a claim

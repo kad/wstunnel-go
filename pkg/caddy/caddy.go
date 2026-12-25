@@ -2,6 +2,7 @@ package caddy
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -123,7 +124,24 @@ func (w *Wstunnel) Cleanup() error {
 	if w.server == nil {
 		return nil
 	}
-	return w.server.Close()
+	return cleanup(w.server, caddy.Exiting())
+}
+
+// shutdownWait bounds reporting the open sessions when Caddy exits.
+const shutdownWait = 10 * time.Second
+
+// cleanup ends the server. Only an exiting process cuts off the sessions that
+// are still running; on a reload they are left to finish and report themselves.
+func cleanup(s interface {
+	Close() error
+	Shutdown(context.Context) error
+}, exiting bool) error {
+	if !exiting {
+		return s.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
+	defer cancel()
+	return s.Shutdown(ctx)
 }
 
 // ServeHTTP implements caddyhttp.Handler.

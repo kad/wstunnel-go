@@ -771,5 +771,31 @@ func startServer(c *cli.Context, config *server.Config) error {
 		return err
 	}
 	srv := server.NewServer(*config)
-	return srv.Start()
+	if !srv.HasAccounting() {
+		return srv.Start()
+	}
+	// Accounting has a session to close for every open tunnel, so a stop
+	// request must not just end the process.
+	ctx, stop := notifyShutdown(context.Background())
+	defer stop()
+	return serveUntil(ctx, srv.Start, srv.Shutdown)
+}
+
+// shutdownWait bounds reporting the open sessions when the server stops.
+const shutdownWait = 10 * time.Second
+
+// serveUntil runs start until it returns or ctx ends, then runs shutdown.
+func serveUntil(ctx context.Context, start func() error, shutdown func(context.Context) error) error {
+	served := make(chan error, 1)
+	go func() { served <- start() }()
+
+	var err error
+	select {
+	case err = <-served:
+	case <-ctx.Done():
+		slog.Info("Shutting down")
+	}
+	wait, cancel := context.WithTimeout(context.Background(), shutdownWait)
+	defer cancel()
+	return errors.Join(err, shutdown(wait))
 }
