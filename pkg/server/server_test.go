@@ -247,6 +247,7 @@ type blockingReadWriteCloser struct {
 	release     chan struct{}
 	closed      chan struct{}
 	once        sync.Once
+	closeOnce   sync.Once
 }
 
 func (b *blockingReadWriteCloser) Read(_ []byte) (int, error) {
@@ -265,17 +266,16 @@ func (b *blockingReadWriteCloser) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Close is called by both directions of a pipe at once.
 func (b *blockingReadWriteCloser) Close() error {
-	select {
-	case <-b.closed:
-	default:
+	b.closeOnce.Do(func() {
 		close(b.closed)
-	}
-	select {
-	case <-b.release:
-	default:
-		close(b.release)
-	}
+		select {
+		case <-b.release:
+		default:
+			close(b.release)
+		}
+	})
 	return nil
 }
 
