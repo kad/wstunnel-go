@@ -20,21 +20,23 @@ func TestRadiusProviderIsLinkedIn(t *testing.T) {
 
 // The RADIUS examples only load in a build that has the provider.
 func TestRadiusDocumentedConfigLoads(t *testing.T) {
-	var checked int
-	for _, block := range docBlocks(t, "../../docs/CONFIG.md", "yaml") {
-		if !strings.HasPrefix(block, "auth_providers:") {
-			continue
+	for _, doc := range []string{"CONFIG.md", "CADDY.md"} {
+		var checked int
+		for _, block := range docBlocks(t, "../../docs/"+doc, "yaml") {
+			if !strings.HasPrefix(block, "auth_providers:") {
+				continue
+			}
+			path := filepath.Join(t.TempDir(), "rules.yaml")
+			if err := os.WriteFile(path, []byte(block), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := server.LoadRestrictions(path); err != nil {
+				t.Errorf("docs/%s: %v\n%s", doc, err, block)
+			}
+			checked++
 		}
-		path := filepath.Join(t.TempDir(), "rules.yaml")
-		if err := os.WriteFile(path, []byte(block), 0o600); err != nil {
-			t.Fatal(err)
+		if checked == 0 {
+			t.Errorf("docs/%s has no auth_providers example", doc)
 		}
-		if _, err := server.LoadRestrictions(path); err != nil {
-			t.Errorf("docs/CONFIG.md: %v\n%s", err, block)
-		}
-		checked++
-	}
-	if checked == 0 {
-		t.Fatal("docs/CONFIG.md has no auth_providers example")
 	}
 }
