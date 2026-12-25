@@ -7,7 +7,7 @@ replace github.com/kad/wstunnel-go => ../../
 require (
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/kad/wstunnel-go v0.0.1
+	github.com/kad/wstunnel-go v0.0.10
 	go.uber.org/zap v1.28.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
