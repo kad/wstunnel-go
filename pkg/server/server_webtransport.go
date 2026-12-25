@@ -316,7 +316,7 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 			}
 		}
 
-		conn, err := net.DialTimeout(network, targetAddr, 10*time.Second)
+		conn, err := w.server.dialTarget(network, targetAddr)
 		if err != nil {
 			slog.Error("Failed to connect to target (WebTransport)", "network", network, "target", targetAddr, "err", err)
 			return

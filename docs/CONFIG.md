@@ -344,7 +344,7 @@ radius:
   acct_server: "radius.example.com:1813"   # leave out to only check logins
   secret: "<shared secret>"                # or secret_file: /etc/wstunnel/radius.secret
   nas_identifier: gateway-1                # default "wstunnel"
-  timeout: 3s                              # for one login, all resends included
+  timeout: 3s                              # for one login or accounting record, resends included
   retries: 2                               # resends within the timeout, 0 to 10
 
 users:
