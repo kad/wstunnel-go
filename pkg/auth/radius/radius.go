@@ -3,7 +3,6 @@
 package radius
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -91,11 +90,18 @@ func parse(n *yaml.Node) (auth.Parsed, error) {
 	return auth.Parsed{
 		Authenticates: cfg.authServer != "",
 		Accounts:      cfg.acctServer != "",
-		New:           func() (auth.Backend, error) { return &backend{cfg: cfg}, nil },
+		New: func() (auth.Backend, error) {
+			b := &backend{cfg: cfg}
+			if cfg.acctServer != "" {
+				b.startAccounting()
+			}
+			return b, nil
+		},
 	}, nil
 }
 
 // backend is the running provider.
-type backend struct{ cfg config }
-
-func (b *backend) Close(context.Context) error { return nil }
+type backend struct {
+	cfg  config
+	acct *acctQueue // nil without an accounting server
+}
