@@ -298,6 +298,7 @@ Notes:
 - This is a Go-only feature. The Rust `wstunnel` does not support these headers.
 - Credentials are verified on every connection. Secrets and the `Authorization` header are never logged.
 - Use TLS. Basic and Bearer credentials are sent in headers, so they must not travel over plain `http://` or `ws://` on an untrusted network.
+- Users can also come from RADIUS, see [RADIUS authentication and accounting](#radius-authentication-and-accounting).
 - Users are read from the `restrict_config` file only. The Caddy module's inline restrictions do not carry a `users` section yet.
 
 #### Client examples
@@ -323,6 +324,76 @@ client:
   http_upgrade_path_prefix: xyz/fkzl
   http_upgrade_credentials: "Bearer <token from hash-token>"
 ```
+
+### RADIUS authentication and accounting
+
+The server can check logins against a RADIUS server and report sessions to RADIUS accounting. This is a build-time option that release binaries do not include:
+
+```sh
+make build-radius          # or: go build -tags radius ./cmd/wstunnel-go
+make build-caddy-radius    # or: xcaddy build ... --with github.com/kad/wstunnel-go/pkg/auth/radius
+```
+
+A binary built without it refuses to start with a `radius:` section. The settings go in the `restrict_config` file, next to `users` and `restrictions`:
+
+```yaml
+auth_providers: [local, radius]
+
+radius:
+  auth_server: "radius.example.com:1812"   # leave out to only send accounting
+  acct_server: "radius.example.com:1813"   # leave out to only check logins
+  secret: "<shared secret>"                # or secret_file: /etc/wstunnel/radius.secret
+  nas_identifier: gateway-1                # default "wstunnel"
+  timeout: 3s                              # for one login, all resends included
+  retries: 2                               # resends within the timeout
+
+users:
+  - name: admin
+    token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+
+restrictions:
+  - name: everyone-ssh
+    match:
+      - User: ".+"
+    allow:
+      - !Tunnel
+        protocol: [tcp]
+        port: ["22"]
+```
+
+#### Logins
+
+`auth_providers` sets the order of the checks. The default is `[local]`, and `local` (the `users` section) always goes first. To use RADIUS logins, list `radius`. A section with only `acct_server` needs no entry there.
+
+- A name defined in `users` is never sent to RADIUS, whatever its case (`Admin` counts as `admin`), even when its password or token is wrong.
+- For any other name, the Basic password or the Bearer token is sent as the RADIUS cleartext password. With Bearer the user name is the last path segment, as for local users.
+- A RADIUS reject is final and gets `401`. `Access-Challenge` counts as a reject.
+- When the RADIUS server does not answer, or too many checks are already waiting, the client gets `503` with `Retry-After`.
+- RADIUS PAP carries at most 128 bytes of password, so a longer password or token is rejected.
+
+#### Accounting
+
+With `acct_server` set, every session sends `Start` and `Stop`, for local users too. A session is one authenticated tunnel connection. On reverse tunnels it starts when a visitor takes a waiting connection.
+
+| Attribute | Value |
+|-----------|-------|
+| `Acct-Status-Type` | `Start` or `Stop` |
+| `Acct-Session-Id` | random, one per session |
+| `User-Name` | authenticated user; left out without authentication |
+| `NAS-Identifier` | `nas_identifier` |
+| `Calling-Station-Id` | wstunnel client address |
+| `Called-Station-Id` | destination `host:port`, the listen address or socket of a reverse tunnel (for reverse SOCKS5 and HTTP proxy, the target the visitor chose), or `tun` |
+| `Connect-Info` | visitor address (reverse tunnels only) |
+| `Acct-Input-Octets`, `Acct-Input-Gigawords` | payload bytes received from the client (`Stop`) |
+| `Acct-Output-Octets`, `Acct-Output-Gigawords` | payload bytes sent to the client (`Stop`) |
+| `Acct-Session-Time` | seconds (`Stop`) |
+| `Acct-Terminate-Cause` | `User-Request`, or `Admin-Reboot` when the server shuts down (`Stop`) |
+
+Accounting never delays or fails a tunnel. A record is tried three times and then logged and dropped, as is a record that finds the queue full. On shutdown the server waits up to 10 seconds to send the `Stop` records.
+
+The Go client keeps an idle forward UDP tunnel open until it exits, so the `Stop` for such a session arrives then.
+
+PAP over UDP protects the password only with the shared secret. Keep the RADIUS traffic on a trusted network or a VPN, and use a long random secret. The server requires `Message-Authenticator` on every Access reply, so the RADIUS server must send it.
 
 ### Tun sessions
 

@@ -22,6 +22,24 @@ test: ## Run tests
 	@echo "Running tests..."
 	go test -v -race ./...
 
+.PHONY: build-radius
+build-radius: ## Build the binary with RADIUS support
+	@echo "Building $(APP_NAME) with RADIUS..."
+	@mkdir -p $(BIN_DIR)
+	go build -tags radius $(GO_BUILD_LDFLAGS) -o $(BIN_DIR)/$(APP_NAME) ./cmd/$(APP_NAME)
+
+.PHONY: vet-radius
+vet-radius: ## Run go vet with the radius build tag
+	go vet -tags radius ./...
+
+.PHONY: test-radius
+test-radius: ## Run tests with the radius build tag
+	go test -race -tags radius ./...
+
+.PHONY: lint-radius
+lint-radius: ## Run linter with the radius build tag
+	@golangci-lint run --build-tags radius ./...
+
 .PHONY: test-interop
 test-interop: build ## Run interoperability tests with original Rust wstunnel
 	@echo "Running interoperability tests..."
@@ -117,6 +135,11 @@ verify: ## Run go mod verify
 build-caddy: ## Build Caddy with wstunnel-go module
 	@echo "Building Caddy with wstunnel-go module..."
 	cd pkg/caddy && xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR)
+
+.PHONY: build-caddy-radius
+build-caddy-radius: ## Build Caddy with the wstunnel-go module and RADIUS support
+	@echo "Building Caddy with wstunnel-go module and RADIUS..."
+	cd pkg/caddy && xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR) --with github.com/kad/wstunnel-go/pkg/auth/radius
 
 .PHONY: check-caddy
 check-caddy: build-caddy ## Check if Caddy module is correctly registered
