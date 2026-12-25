@@ -298,9 +298,6 @@ func udpEcho(t *testing.T) string {
 
 func TestForwardUDPAccounting(t *testing.T) {
 	for _, tr := range accountingTransports {
-		if !tr.udp {
-			continue
-		}
 		t.Run(tr.name, func(t *testing.T) {
 			sink := &fakeAccounter{}
 			echo := udpEcho(t)
@@ -326,18 +323,23 @@ func TestForwardUDPAccounting(t *testing.T) {
 				}
 				_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 				n, err := c.Read(buf)
-				return err == nil && n == 1
+				echoed += uint64(n)
+				return err == nil
 			})
-			echoed++
 			// Take the answers to any repeats, so they are not mistaken below.
 			for {
 				_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-				if _, err := c.Read(buf); err != nil {
+				n, err := c.Read(buf)
+				if err != nil {
 					break
 				}
-				echoed++
+				echoed += uint64(n)
 			}
-			for _, size := range []int{0, 40000} {
+			sizes := []int{0, 40000}
+			if !tr.udp {
+				sizes = []int{100} // no boundaries to check, only the count
+			}
+			for _, size := range sizes {
 				msg := bytes.Repeat([]byte("y"), size)
 				if _, err := c.Write(msg); err != nil {
 					t.Fatal(err)
