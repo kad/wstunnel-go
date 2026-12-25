@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/caddyserver/caddy/v2"
@@ -91,6 +92,7 @@ func (w *Wstunnel) Provision(ctx caddy.Context) error {
 	if err := w.server.StartError(); err != nil {
 		return fmt.Errorf("wstunnel: %w", err)
 	}
+	onExit.Do(func() { caddy.OnExit(atExit) })
 
 	// Merge inline restrictions into the server
 	if len(w.Restrictions) > 0 {
@@ -145,6 +147,18 @@ func cleanup(s interface {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)
 	defer cancel()
 	return s.Shutdown(ctx)
+}
+
+var onExit sync.Once
+
+// atExit reports the sessions of instances that a reload replaced: Caddy does
+// not call their Cleanup again when it exits.
+func atExit(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, shutdownWait)
+	defer cancel()
+	if err := server.ShutdownClosed(ctx); err != nil {
+		slog.Warn("wstunnel did not shut down cleanly", "err", err)
+	}
 }
 
 // ServeHTTP implements caddyhttp.Handler.

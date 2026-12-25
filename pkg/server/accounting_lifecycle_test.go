@@ -70,3 +70,27 @@ func TestHasAccounting(t *testing.T) {
 		t.Fatal("accounting not reported")
 	}
 }
+
+// A process that exits after a reload has to end the sessions that the reloaded
+// (closed) server is still running, or their Stop is never sent.
+func TestShutdownClosedEndsSessionsOfClosedServers(t *testing.T) {
+	s, sink, backend := lifecycleServer()
+	forward := s.acct.begin("u", "c", "d", "")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ShutdownClosed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, stops := sink.records(); len(stops) != 1 || stops[0].Cause != auth.CauseAdminReboot {
+		t.Fatalf("stops = %+v, want one admin reboot", stops)
+	}
+	if backend.closed.Load() != 1 {
+		t.Fatalf("backend closed %d times before ShutdownClosed returned", backend.closed.Load())
+	}
+	forward.end(auth.CauseUserRequest)
+	waitFor(t, func() bool { _, ok := closing.Load(s); return !ok })
+}
