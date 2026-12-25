@@ -16,6 +16,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	gvisor.dev/gvisor v0.0.0-20261009044828-bd481cb16efb
+	layeh.com/radius v0.0.0-20231213012653-1006025d24f8
 )
 
 require (
