@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,5 +140,68 @@ func TestClosedReverseManagerOpensNoListener(t *testing.T) {
 	if tl, _, err := m.getOrCreateListener(claims); err == nil {
 		m.closeTunnelListener(tl, true)
 		t.Fatal("a listener was opened after Close")
+	}
+}
+
+// lingeringProvider takes a moment to return after its context is canceled.
+type lingeringProvider struct{ asked, finished atomic.Bool }
+
+func (p *lingeringProvider) Authenticate(ctx context.Context, _ auth.Request) error {
+	p.asked.Store(true)
+	<-ctx.Done()
+	time.Sleep(200 * time.Millisecond)
+	p.finished.Store(true)
+	return ctx.Err()
+}
+
+// orderBackend records whether it was closed before the login had returned.
+type orderBackend struct {
+	p             *lingeringProvider
+	closed, early atomic.Bool
+}
+
+func (b *orderBackend) Close(context.Context) error {
+	b.early.Store(!b.p.finished.Load())
+	b.closed.Store(true)
+	return nil
+}
+
+// Without accounting, Shutdown still cancels the logins in progress and waits
+// for them, but not for the tunnels already established.
+func TestShutdownWaitsForLoginsWithoutAccounting(t *testing.T) {
+	s := NewServer(Config{})
+	provider := &lingeringProvider{}
+	backend := &orderBackend{p: provider}
+	rules := hardeningRules(t)
+	rules.providers = []namedProvider{{name: "fake", listed: true}}
+	rules.backends = []auth.Provider{provider}
+	s.SetRules(rules)
+	s.backends = []auth.Backend{backend}
+
+	established, ok := s.acct.admit()
+	if !ok {
+		t.Fatal("tunnel refused")
+	}
+	defer established()
+
+	login := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
+	login.Header.Set("Authorization", basicHeader("remote:secret"))
+	go func() { _, _ = s.authenticate(login) }()
+	waitFor(t, provider.asked.Load)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if !backend.closed.Load() || backend.early.Load() {
+		t.Errorf("closed = %v, during the login = %v", backend.closed.Load(), backend.early.Load())
+	}
+
+	provider.asked.Store(false)
+	bounded, stopWaiting := context.WithTimeout(context.Background(), time.Second)
+	defer stopWaiting()
+	if _, err := s.authenticate(login.WithContext(bounded)); err == nil || provider.asked.Load() {
+		t.Errorf("a login after Shutdown reached the provider: %v", err)
 	}
 }

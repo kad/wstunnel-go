@@ -330,7 +330,15 @@ const backendCloseWait = 10 * time.Second
 // providers are flushed, until ctx ends.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if !s.HasAccounting() {
-		return errors.Join(s.Close(), s.closeBackends(ctx))
+		if len(s.backends) == 0 {
+			return s.Close()
+		}
+		// Established tunnels are left alone; only the logins still need a
+		// provider.
+		s.acct.stop()
+		err := s.Close()
+		s.acct.awaitLogins(ctx)
+		return errors.Join(err, s.closeBackends(ctx))
 	}
 	s.acct.stop()
 	err := s.Close()
@@ -400,6 +408,11 @@ func (s *Server) closeBackends(ctx context.Context) error {
 // authenticate checks the request's credentials. An exiting process stops
 // waiting for a provider that has not answered.
 func (s *Server) authenticate(r *http.Request) (string, error) {
+	done, ok := s.acct.login()
+	if !ok {
+		return "", context.Canceled
+	}
+	defer done()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stop := context.AfterFunc(s.acct.exiting(), cancel)
