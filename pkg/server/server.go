@@ -102,6 +102,7 @@ type Server struct {
 
 	// backends are the started external providers. acct reports sessions to
 	// those of them that record them.
+	startErr     error
 	backends     []auth.Backend
 	acct         *tracker
 	backendsOnce sync.Once
@@ -183,6 +184,7 @@ func NewServer(config Config) *Server {
 	}
 
 	var rules *RestrictionsRules
+	var startErr error
 	if config.RestrictConfig != "" {
 		var err error
 		rules, err = LoadRestrictions(config.RestrictConfig)
@@ -191,6 +193,7 @@ func NewServer(config Config) *Server {
 			// from a restriction file that cannot be read refuses every
 			// tunnel. ValidateConfig lets callers refuse to start instead.
 			slog.Error("Failed to load restrictions; refusing every tunnel", "path", config.RestrictConfig, "err", err)
+			startErr = err
 			rules = &RestrictionsRules{Restrictions: []RestrictionConfig{{Name: "restrict_config failed to load (denying all)"}}}
 		}
 	}
@@ -199,6 +202,7 @@ func NewServer(config Config) *Server {
 	if err != nil {
 		// As with a file that cannot be read: refuse every tunnel.
 		slog.Error("Failed to start auth providers; refusing every tunnel", "err", err)
+		startErr = fmt.Errorf("start auth providers: %w", err)
 		rules = &RestrictionsRules{Restrictions: []RestrictionConfig{{Name: "auth providers failed to start (denying all)"}}}
 	}
 
@@ -258,6 +262,7 @@ func NewServer(config Config) *Server {
 		rvMgr:  NewReverseTunnelManager(config.SocketSoMark, config.RemoteToLocalServerIdleTimeout).withPingInterval(config.WebsocketPingFrequency).withCookieSigner(cookieSigner(config.JWTSecret)),
 		rules:  rules,
 
+		startErr: startErr,
 		backends: backends,
 		acct:     newTracker(accounters),
 
@@ -275,6 +280,11 @@ func NewServer(config Config) *Server {
 	s.mux.HandleFunc("/", s.ServeHTTP)
 	return s
 }
+
+// StartError reports why NewServer could only build a server that refuses every
+// tunnel. A caller that adds rules of its own must check it first, or they would
+// admit clients without the authentication that failed to start.
+func (s *Server) StartError() error { return s.startErr }
 
 // Close ends the server's long-lived work: every tun session is closed, the
 // reverse-tunnel listeners are released, and a WebTransport listener started by
