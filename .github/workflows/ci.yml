@@ -82,5 +82,5 @@ jobs:
         run: go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
       - name: Validate Caddy Build
         run: make check-caddy
-      - name: Validate Caddy Build with RADIUS
-        run: make build-caddy-radius
+      - name: RADIUS end-to-end tests (builds Caddy with RADIUS)
+        run: make test-radius-interop
