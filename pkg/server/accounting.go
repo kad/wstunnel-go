@@ -25,6 +25,7 @@ type tracker struct {
 	// dialing its target, and will report a session afterwards.
 	admitted int
 	ending   bool // the process is exiting: no new tunnels, open ones are cut
+	closed   bool // the server is closed: no new tunnels
 	idle     []func()
 	// exit is canceled when the process is exiting, which ends what a handler
 	// is still waiting for.
@@ -36,6 +37,13 @@ func newTracker(sinks []auth.Accounter) *tracker {
 	t := &tracker{sinks: sinks, open: map[*acctSession]struct{}{}}
 	t.exit, t.cancel = context.WithCancel(context.Background())
 	return t
+}
+
+// refuse turns new tunnels away and lets the admitted ones finish.
+func (t *tracker) refuse() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
 }
 
 // exiting is canceled by stop.
@@ -57,14 +65,14 @@ type acctSession struct {
 }
 
 // admit is called for every tunnel before it can begin a session, and done when
-// its handler returns. It refuses tunnels once the process is exiting.
+// its handler returns. It refuses tunnels once refuse or stop has been called.
 func (t *tracker) admit() (done func(), ok bool) {
 	if t == nil {
 		return func() {}, true
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.ending {
+	if t.ending || t.closed {
 		return nil, false
 	}
 	t.admitted++
