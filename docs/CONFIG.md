@@ -361,6 +361,17 @@ restrictions:
         port: ["22"]
 ```
 
+#### Trying it without a RADIUS server
+
+`radius-debug` is a small server for checking a configuration by hand, not for production. It takes its users on the command line, answers logins and accounting on one port, and prints every request with the reason for its answer:
+
+```sh
+make build-radius-debug    # or: go build ./cmd/radius-debug
+./bin/radius-debug -secret testing -user alice:alice-pw
+```
+
+Point both addresses of the `radius:` section at it (`auth_server: "127.0.0.1:1812"`, `acct_server: "127.0.0.1:1812"`, `secret: testing`), start wstunnel-go and connect as `alice`. It listens on `127.0.0.1:1812` unless `-listen` says otherwise. Passwords are never printed, only their length. A different shared secret on the two sides shows up as a message here, while wstunnel-go just reports that the server did not answer. Keep a restriction that admits the user: without one the login is accepted, the tunnel gets `403`, and no accounting is sent.
+
 #### Logins
 
 `auth_providers` sets the order of the checks. The default is `[local]`, and `local` (the `users` section) always goes first. To use RADIUS logins, list `radius`. A section with only `acct_server` needs no entry there.

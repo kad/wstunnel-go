@@ -2,8 +2,6 @@ package tester
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -22,10 +20,12 @@ import (
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2866"
 	"layeh.com/radius/rfc2869"
+
+	"github.com/kad/wstunnel-go/internal/radiusdebug"
 )
 
-// The RADIUS tests run real server and client processes against the small
-// RADIUS server below, which knows the users in radiusUsers.
+// The RADIUS tests run real server and client processes against the debugging
+// RADIUS server, which knows the users in radiusUsers.
 
 const radiusSecret = "e2e-shared-secret"
 
@@ -39,75 +39,32 @@ type radiusServer struct {
 	acct   []*radius.Packet
 }
 
+// startRadius runs the server of cmd/radius-debug inside the test, and keeps
+// the requests it answered.
 func startRadius(t *testing.T) *radiusServer {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = pc.Close() })
 	s := &radiusServer{addr: pc.LocalAddr().String()}
-	srv := &radius.PacketServer{
-		SecretSource: radius.StaticSecretSource([]byte(radiusSecret)),
-		Handler: radius.HandlerFunc(func(w radius.ResponseWriter, r *radius.Request) {
-			switch r.Code {
-			case radius.CodeAccessRequest:
-				s.access(t, w, r)
-			case radius.CodeAccountingRequest: // the library has checked its authenticator
-				s.mu.Lock()
-				s.acct = append(s.acct, r.Packet)
-				s.mu.Unlock()
-				_ = w.Write(r.Response(radius.CodeAccountingResponse))
+	srv := &radiusdebug.Server{
+		Secret: []byte(radiusSecret),
+		Users:  radiusUsers,
+		Out:    io.Discard,
+		Seen: func(p *radius.Packet) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if p.Code == radius.CodeAccessRequest {
+				s.logins = append(s.logins, rfc2865.UserName_GetString(p))
+			} else {
+				s.acct = append(s.acct, p)
 			}
-		}),
+		},
 	}
 	go func() { _ = srv.Serve(pc) }()
-	t.Cleanup(func() { _ = pc.Close() })
 	return s
-}
-
-// messageAuthenticator is the HMAC over the packet with that attribute zeroed
-// (RFC 3579); the packet is left carrying the zeros.
-func messageAuthenticator(p *radius.Packet) ([]byte, error) {
-	if err := rfc2869.MessageAuthenticator_Set(p, make([]byte, 16)); err != nil {
-		return nil, err
-	}
-	b, err := p.MarshalBinary()
-	if err != nil {
-		return nil, err
-	}
-	// For a reply, MarshalBinary has put the response authenticator in bytes
-	// 4..20; the HMAC is over the request's.
-	copy(b[4:20], p.Authenticator[:])
-	m := hmac.New(md5.New, []byte(radiusSecret))
-	m.Write(b)
-	return m.Sum(nil), nil
-}
-
-func (s *radiusServer) access(t *testing.T, w radius.ResponseWriter, r *radius.Request) {
-	user := rfc2865.UserName_GetString(r.Packet)
-	got := rfc2869.MessageAuthenticator_Get(r.Packet)
-	if want, err := messageAuthenticator(r.Packet); err != nil || !hmac.Equal(got, want) {
-		t.Errorf("Access-Request for %q has a wrong Message-Authenticator (%v)", user, err)
-		return
-	}
-	s.mu.Lock()
-	s.logins = append(s.logins, user)
-	s.mu.Unlock()
-
-	code := radius.CodeAccessReject
-	if pw, ok := radiusUsers[user]; ok && rfc2865.UserPassword_GetString(r.Packet) == pw {
-		code = radius.CodeAccessAccept
-	}
-	reply := r.Response(code)
-	sum, err := messageAuthenticator(reply)
-	if err == nil {
-		err = rfc2869.MessageAuthenticator_Set(reply, sum)
-	}
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	_ = w.Write(reply)
 }
 
 func (s *radiusServer) asked(user string) bool {

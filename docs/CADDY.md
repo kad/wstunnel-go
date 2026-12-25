@@ -331,7 +331,7 @@ wstunnel-go client -L tcp://127.0.0.1:2222:127.0.0.1:22 \
     wss://tunnel.example.com
 ```
 
-`wstunnel-go basic-header alice` prints that value. Keys, Bearer tokens and the accounting attributes are described in [RADIUS authentication and accounting](CONFIG.md#radius-authentication-and-accounting).
+`wstunnel-go basic-header alice` prints that value. To try this without a RADIUS server, use [`radius-debug`](CONFIG.md#trying-it-without-a-radius-server). Keys, Bearer tokens and the accounting attributes are described in [RADIUS authentication and accounting](CONFIG.md#radius-authentication-and-accounting).
 
 In Caddy:
 

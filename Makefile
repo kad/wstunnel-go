@@ -150,6 +150,11 @@ test-caddy-interop: build build-caddy ## Run the tun namespace tests against a r
 	@echo "Running tun tests against Caddy..."
 	WST_CADDY_BIN=$(CURDIR)/pkg/caddy/caddy go test -count=1 -v -run 'TestTunNetns/Go-Caddy' ./tests/tester/
 
+.PHONY: build-radius-debug
+build-radius-debug: ## Build the RADIUS server for trying out logins and accounting
+	@mkdir -p $(BIN_DIR)
+	go build $(GO_BUILD_LDFLAGS) -o $(BIN_DIR)/radius-debug ./cmd/radius-debug
+
 .PHONY: test-radius-interop
 test-radius-interop: build-caddy-radius ## Run the RADIUS end-to-end tests, Caddy included
 	WST_CADDY_BIN=$(CURDIR)/pkg/caddy/caddy go test -count=1 -v -run 'TestRadius' ./tests/tester/
