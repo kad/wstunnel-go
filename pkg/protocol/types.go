@@ -160,7 +160,10 @@ type JwtTunnelConfig struct {
 	Port     uint16        `json:"rp"`
 	// Owner is the authenticated user that opened the tunnel, set by the server
 	// after authentication. It is never read from or written to the token.
-	Owner         string `json:"-"`
+	Owner string `json:"-"`
+	// ClientAddr is the client's network address, set by the server for
+	// accounting. It is never read from or written to the token.
+	ClientAddr    string `json:"-"`
 	jwt.MapClaims `json:"-"`
 }
 

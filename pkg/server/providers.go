@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"slices"
 
@@ -77,6 +78,47 @@ func parseProviders(listed []string, sections map[string]yaml.Node) ([]namedProv
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// startProviders starts the providers the rules configure, and attaches those
+// that check logins to the rules. On an error nothing is left running.
+func startProviders(rules *RestrictionsRules) (backends []auth.Backend, accounters []auth.Accounter, err error) {
+	if rules == nil {
+		return nil, nil, nil
+	}
+	var checkers []auth.Provider
+	defer func() {
+		if err == nil {
+			rules.backends = checkers
+			return
+		}
+		for _, b := range backends {
+			_ = b.Close(context.Background())
+		}
+		backends, accounters = nil, nil
+	}()
+	for _, p := range rules.providers {
+		b, err := p.New()
+		if err != nil {
+			return backends, nil, fmt.Errorf("%s: %w", p.name, err)
+		}
+		backends = append(backends, b)
+		if p.listed {
+			c, ok := b.(auth.Provider)
+			if !ok {
+				return backends, nil, fmt.Errorf("%s: cannot check logins", p.name)
+			}
+			checkers = append(checkers, c)
+		}
+		if p.Accounts {
+			a, ok := b.(auth.Accounter)
+			if !ok {
+				return backends, nil, fmt.Errorf("%s: cannot do accounting", p.name)
+			}
+			accounters = append(accounters, a)
+		}
+	}
+	return backends, accounters, nil
 }
 
 // buildable reports why name cannot be used in this binary, or nil if it can.

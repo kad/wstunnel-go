@@ -23,6 +23,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/kad/wstunnel-go/internal/socket"
+	"github.com/kad/wstunnel-go/pkg/auth"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 	"github.com/kad/wstunnel-go/pkg/tun"
 	"github.com/kad/wstunnel-go/pkg/tunnel"
@@ -98,6 +99,11 @@ type Server struct {
 	rvMgr    *ReverseTunnelManager
 	rules    *RestrictionsRules
 	wtServer *WebTransportServer
+
+	// backends are the started external providers, and accounters those of
+	// them that record sessions.
+	backends   []auth.Backend
+	accounters []auth.Accounter
 
 	tunFlowSlots    chan struct{} // shared by all tun sessions
 	tunSessionSlots chan struct{}
@@ -187,6 +193,13 @@ func NewServer(config Config) *Server {
 		}
 	}
 
+	backends, accounters, err := startProviders(rules)
+	if err != nil {
+		// As with a file that cannot be read: refuse every tunnel.
+		slog.Error("Failed to start auth providers; refusing every tunnel", "err", err)
+		rules = &RestrictionsRules{Restrictions: []RestrictionConfig{{Name: "auth providers failed to start (denying all)"}}}
+	}
+
 	// If no rules loaded from file, but we have CLI/Config restrictions, create them
 	if rules == nil && (len(config.RestrictTo) > 0 || len(config.RestrictHttpUpgradePathPrefix) > 0) {
 		rules = &RestrictionsRules{}
@@ -242,6 +255,9 @@ func NewServer(config Config) *Server {
 		mux:    http.NewServeMux(),
 		rvMgr:  NewReverseTunnelManager(config.SocketSoMark, config.RemoteToLocalServerIdleTimeout).withPingInterval(config.WebsocketPingFrequency).withCookieSigner(cookieSigner(config.JWTSecret)),
 		rules:  rules,
+
+		backends:   backends,
+		accounters: accounters,
 
 		tunFlowSlots:    make(chan struct{}, config.TunMaxFlows),
 		tunSessionSlots: make(chan struct{}, config.TunMaxSessions),
@@ -454,7 +470,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Authenticate the user before reading the tunnel token, so an unknown
 	// caller learns nothing about the rules.
-	user, err := s.rules.Authenticate(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
+	user, err := s.rules.AuthenticateClient(r.Context(), r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("Authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
@@ -495,7 +511,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	normalizeTunClaims(claims)
-	claims.Owner = user
+	claims.Owner, claims.ClientAddr = user, r.RemoteAddr
 
 	// Validate restrictions
 	var rule *RestrictionConfig
