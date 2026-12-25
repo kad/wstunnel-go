@@ -166,6 +166,42 @@ func (b *orderBackend) Close(context.Context) error {
 	return nil
 }
 
+// A login that outlasts the shutdown deadline: Shutdown gives up on time, and
+// the provider is closed only once the login has returned.
+func TestProviderStaysOpenForALoginPastTheShutdownDeadline(t *testing.T) {
+	for name, sinks := range map[string][]auth.Accounter{
+		"accounting":         {&fakeAccounter{}},
+		"without accounting": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewServer(Config{})
+			provider := &lingeringProvider{}
+			backend := &orderBackend{p: provider}
+			rules := hardeningRules(t)
+			rules.providers = []namedProvider{{name: "fake", listed: true}}
+			rules.backends = []auth.Provider{provider}
+			s.SetRules(rules)
+			s.backends = []auth.Backend{backend}
+			s.acct = newTracker(sinks)
+
+			login := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
+			login.Header.Set("Authorization", basicHeader("remote:secret"))
+			go func() { _, _ = s.authenticate(login) }()
+			waitFor(t, provider.asked.Load)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if err := s.Shutdown(ctx); err == nil {
+				t.Error("Shutdown reported success with a login still running")
+			}
+			waitFor(t, backend.closed.Load)
+			if backend.early.Load() {
+				t.Error("the provider was closed during a login")
+			}
+		})
+	}
+}
+
 // Without accounting, Shutdown still cancels the logins in progress and waits
 // for them, but not for the tunnels already established.
 func TestShutdownWaitsForLoginsWithoutAccounting(t *testing.T) {

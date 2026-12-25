@@ -336,9 +336,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Established tunnels are left alone; only the logins still need a
 		// provider.
 		s.acct.stop()
-		err := s.Close()
-		s.acct.awaitLogins(ctx)
-		return errors.Join(err, s.closeBackends(ctx))
+		return errors.Join(s.Close(), s.closeBackends(ctx))
 	}
 	s.acct.stop()
 	err := s.Close()
@@ -390,6 +388,9 @@ func (s *Server) closeBackends(ctx context.Context) error {
 	s.backendsOnce.Do(func() {
 		go func() {
 			defer close(s.backendsClosed)
+			// A login may still be using a provider, even past the deadline of
+			// whoever is closing.
+			s.acct.logins.Wait()
 			var errs []error
 			for _, b := range s.backends {
 				errs = append(errs, b.Close(ctx))
