@@ -49,7 +49,7 @@ func (t *tracker) refuse() {
 }
 
 // login is called around every authentication, and refuses it once stop has been
-// called, so that awaitLogins sees all of them.
+// called, so that waiting on logins after it sees all of them.
 func (t *tracker) login() (done func(), ok bool) {
 	if t == nil {
 		return func() {}, true
@@ -61,19 +61,6 @@ func (t *tracker) login() (done func(), ok bool) {
 	}
 	t.logins.Add(1)
 	return t.logins.Done, true
-}
-
-// awaitLogins waits after stop until no authentication is running, or ctx ends.
-func (t *tracker) awaitLogins(ctx context.Context) {
-	returned := make(chan struct{})
-	go func() {
-		t.logins.Wait()
-		close(returned)
-	}()
-	select {
-	case <-returned:
-	case <-ctx.Done():
-	}
 }
 
 // exiting is canceled by stop.
