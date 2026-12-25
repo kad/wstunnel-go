@@ -771,6 +771,10 @@ func startServer(c *cli.Context, config *server.Config) error {
 		return err
 	}
 	srv := server.NewServer(*config)
+	if err := srv.StartError(); err != nil {
+		_ = srv.Close()
+		return err
+	}
 	if !srv.HasAccounting() {
 		return srv.Start()
 	}
