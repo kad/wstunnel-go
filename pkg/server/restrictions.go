@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kad/wstunnel-go/internal/yamlkeys"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 	"go.yaml.in/yaml/v3"
 )
@@ -45,7 +46,7 @@ type MatchConfig struct {
 }
 
 func (m *MatchConfig) UnmarshalYAML(value *yaml.Node) error {
-	if err := checkKeys(value, "PathPrefix", "Authorization", "ClientCommonName", "User"); err != nil {
+	if err := yamlkeys.Check(value, "PathPrefix", "Authorization", "ClientCommonName", "User"); err != nil {
 		return err
 	}
 	var s string
@@ -104,12 +105,12 @@ type AllowConfig struct {
 
 func (a *AllowConfig) UnmarshalYAML(value *yaml.Node) error {
 	if value.Tag == "!Tunnel" {
-		if err := checkKeys(value, "protocol", "port", "host", "cidr"); err != nil {
+		if err := yamlkeys.Check(value, "protocol", "port", "host", "cidr"); err != nil {
 			return err
 		}
 	}
 	if value.Tag == "!ReverseTunnel" {
-		if err := checkKeys(value, "protocol", "port", "port_mapping", "cidr", "unix_path"); err != nil {
+		if err := yamlkeys.Check(value, "protocol", "port", "port_mapping", "cidr", "unix_path"); err != nil {
 			return err
 		}
 	}
@@ -443,63 +444,11 @@ func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path stri
 	return ok
 }
 
-// checkKeys rejects a mapping key that is not in allowed. Merge keys ("<<")
-// are followed, so keys reached through an anchor are checked too. The custom
-// decoders below decode through yaml.Node, which does not inherit KnownFields,
-// so this is the only place their keys are checked.
-func checkKeys(n *yaml.Node, allowed ...string) error {
-	return checkKeysOn(n, map[*yaml.Node]bool{}, allowed)
-}
-
-// checkKeysOn tracks the mappings being checked, so a merge that leads back to
-// one of them is reported instead of recursing forever.
-func checkKeysOn(n *yaml.Node, active map[*yaml.Node]bool, allowed []string) error {
-	n = resolveAlias(n)
-	if n == nil || n.Kind != yaml.MappingNode {
-		return nil
-	}
-	if active[n] {
-		return fmt.Errorf("line %d: merge key refers back to itself", n.Line)
-	}
-	active[n] = true
-	defer delete(active, n)
-	known := make(map[string]bool, len(allowed))
-	for _, k := range allowed {
-		known[k] = true
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i], n.Content[i+1]
-		if k.Tag == "!!merge" {
-			sources := []*yaml.Node{v}
-			if v = resolveAlias(v); v != nil && v.Kind == yaml.SequenceNode {
-				sources = v.Content
-			}
-			for _, s := range sources {
-				if err := checkKeysOn(s, active, allowed); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		if !known[k.Value] {
-			return fmt.Errorf("line %d: unknown key %q", k.Line, k.Value)
-		}
-	}
-	return nil
-}
-
-func resolveAlias(n *yaml.Node) *yaml.Node {
-	for n != nil && n.Kind == yaml.AliasNode {
-		n = n.Alias
-	}
-	return n
-}
-
 // UnmarshalYAML checks the keys of the file and records whether it has a users
 // key. A custom decoder does not inherit the KnownFields of LoadRestrictions,
 // so the checks run here, and yaml.Unmarshal fails closed the same way.
 func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
-	if err := checkKeys(value, "restrictions", "users"); err != nil {
+	if err := yamlkeys.Check(value, "restrictions", "users"); err != nil {
 		return err
 	}
 	var raw struct {
@@ -510,12 +459,12 @@ func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	for i := range raw.Restrictions {
-		if err := checkKeys(&raw.Restrictions[i], "name", "match", "allow"); err != nil {
+		if err := yamlkeys.Check(&raw.Restrictions[i], "name", "match", "allow"); err != nil {
 			return err
 		}
 	}
 	for i := range raw.Users {
-		if err := checkKeys(&raw.Users[i], "name", "password_hash", "token_sha256"); err != nil {
+		if err := yamlkeys.Check(&raw.Users[i], "name", "password_hash", "token_sha256"); err != nil {
 			return err
 		}
 	}
