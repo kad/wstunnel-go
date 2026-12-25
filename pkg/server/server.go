@@ -268,6 +268,7 @@ func NewServer(config Config) *Server {
 		tunAllow:    tunAllow,
 		tunAllowSet: len(config.TunAllow) > 0,
 	}
+	s.rvMgr.acct = s.acct
 	s.wtServer = NewWebTransportServer(s)
 	s.mux.HandleFunc("/", s.ServeHTTP)
 	return s

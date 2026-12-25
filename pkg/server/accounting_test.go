@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -127,15 +129,10 @@ func TestCountedConnKeepsDatagramSemantics(t *testing.T) {
 // returns the URL for a client of the given transport.
 func accountingServer(t *testing.T, scheme, mode string, sink *fakeAccounter) (*Server, string) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-
-	cfg := Config{ListenAddr: addr, WebsocketProtocol: mode}
+	cfg := Config{WebsocketProtocol: mode}
+	var addr string
 	if scheme == "wts" {
+		addr = freeAddr(t)
 		dir := t.TempDir()
 		cfg.TlsCertificate, cfg.TlsPrivateKey = filepath.Join(dir, "crt"), filepath.Join(dir, "key")
 		writeSelfSigned(t, cfg.TlsCertificate, cfg.TlsPrivateKey, "localhost")
@@ -150,8 +147,16 @@ func accountingServer(t *testing.T, scheme, mode string, sink *fakeAccounter) (*
 	}}
 	s.SetRules(rules)
 	s.acct = newTracker([]auth.Accounter{sink})
-	go func() { _ = s.Start() }()
+	s.rvMgr.acct = s.acct
+	if scheme != "wts" {
+		// A server the test can stop, so clients left running reach nothing.
+		// Cleanups run last first: the tunnels are ended, then the server.
+		url := scheme + "://" + stoppableServer(t, s)
+		t.Cleanup(func() { _ = s.Close() })
+		return s, url
+	}
 	t.Cleanup(func() { _ = s.Close() })
+	go func() { _ = s.Start() }()
 	waitFor(t, func() bool {
 		c, err := net.Dial("tcp", addr)
 		if err == nil {
@@ -160,6 +165,23 @@ func accountingServer(t *testing.T, scheme, mode string, sink *fakeAccounter) (*
 		return err == nil
 	})
 	return s, scheme + "://" + addr
+}
+
+// stoppableServer is startTunServer that cuts the open connections when the test
+// ends: a forward tunnel over HTTP/2 lasts as long as its client, which these
+// tests cannot stop.
+func stoppableServer(t *testing.T, s *Server) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(s.mux)
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetHTTP1(true)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true)
+	srv.Start()
+	t.Cleanup(func() {
+		_ = srv.Config.Close()
+		srv.Close()
+	})
+	return strings.TrimPrefix(srv.URL, "http://")
 }
 
 func waitFor(t *testing.T, ok func() bool) {

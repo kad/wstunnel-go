@@ -15,6 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/kad/wstunnel-go/internal/socket"
+	"github.com/kad/wstunnel-go/pkg/auth"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 	"github.com/kad/wstunnel-go/pkg/tunnel"
 	"github.com/kad/wstunnel-go/pkg/wst"
@@ -29,6 +30,7 @@ type ReverseTunnelManager struct {
 	stop         chan struct{}
 	stopOnce     sync.Once
 	signCookie   func(protocol.JwtTunnelConfig) (string, error)
+	acct         *tracker // nil without accounting
 }
 
 type tunnelListener struct {
@@ -50,10 +52,22 @@ type tunnelListener struct {
 	active    int
 }
 
+// boundAddr is the address visitors reach the listener on.
+func (tl *tunnelListener) boundAddr() string {
+	switch {
+	case tl.pc != nil:
+		return tl.pc.LocalAddr().String()
+	case tl.ln != nil:
+		return tl.ln.Addr().String()
+	}
+	return tl.addr
+}
+
 type waitingConn struct {
 	wsConn      *wst.Conn
 	gorillaConn *websocket.Conn
 	h2Conn      io.ReadWriteCloser
+	clientAddr  string // the client that parked this connection
 	// lazy completes the upgrade of a request that was held without a reply, and
 	// fills in the connection. Nil for a connection that is already upgraded.
 	lazy        func(extra http.Header) error
@@ -664,9 +678,10 @@ func (m *ReverseTunnelManager) HandleClient(wsConn *wst.Conn, claims *protocol.J
 	}
 
 	wait := &waitingConn{
-		wsConn:   wsConn,
-		acquired: make(chan struct{}),
-		done:     make(chan struct{}),
+		wsConn:     wsConn,
+		clientAddr: claims.ClientAddr,
+		acquired:   make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 
 	m.pingParked(tl, wait)
@@ -689,6 +704,7 @@ func (m *ReverseTunnelManager) HandleGorillaClient(wsConn *websocket.Conn, claim
 
 	wait := &waitingConn{
 		gorillaConn: wsConn,
+		clientAddr:  claims.ClientAddr,
 		acquired:    make(chan struct{}),
 		done:        make(chan struct{}),
 	}
@@ -715,10 +731,11 @@ func (m *ReverseTunnelManager) HandleClientH2(h2Conn io.ReadWriteCloser, claims 
 	}
 
 	wait := &waitingConn{
-		h2Conn:   h2Conn,
-		acquired: make(chan struct{}),
-		done:     make(chan struct{}),
-		gone:     gone,
+		h2Conn:     h2Conn,
+		clientAddr: claims.ClientAddr,
+		acquired:   make(chan struct{}),
+		done:       make(chan struct{}),
+		gone:       gone,
 	}
 	if gone != nil {
 		stopWatching := make(chan struct{})
@@ -881,6 +898,16 @@ func (m *ReverseTunnelManager) handleIncoming(tl *tunnelListener, conn net.Conn)
 		}
 	}
 
+	// The session starts here: a parked connection no visitor used is not one.
+	destination := tl.boundAddr()
+	if dynamic {
+		destination = net.JoinHostPort(targetHost, fmt.Sprintf("%d", targetPort))
+	}
+	acct := m.acct.begin(tl.owner, wait.clientAddr, destination, conn.RemoteAddr().String())
+	defer acct.end(auth.CauseUserRequest)
+	// A new variable: the goroutine above still holds conn.
+	visitor := acct.conn(conn)
+
 	start := time.Now()
 	slog.Info("Reverse tunnel: forwarding connection to client", "addr", tl.addr, "peer", conn.RemoteAddr().String(), "target_host", targetHost, "target_port", targetPort)
 	defer func() {
@@ -896,17 +923,17 @@ func (m *ReverseTunnelManager) handleIncoming(tl *tunnelListener, conn net.Conn)
 		if !dynamic {
 			_ = wait.wsConn.WriteMessage(wst.BinaryMessage, nil)
 		}
-		tunnel.PipeLive(conn, wait.wsConn, live)
+		tunnel.PipeLive(visitor, wait.wsConn, live)
 		stop()
 	} else if wait.gorillaConn != nil {
 		stop, live := tunnel.WatchGorilla(wait.gorillaConn, m.pingInterval, "addr", tl.addr)
 		if !dynamic {
 			_ = wait.gorillaConn.WriteMessage(websocket.BinaryMessage, nil)
 		}
-		tunnel.PipeGorillaLive(conn, wait.gorillaConn, live)
+		tunnel.PipeGorillaLive(visitor, wait.gorillaConn, live)
 		stop()
 	} else {
-		tunnel.PipeBiDir(conn, wait.h2Conn)
+		tunnel.PipeBiDir(visitor, wait.h2Conn)
 	}
 }
 
