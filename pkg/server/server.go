@@ -301,8 +301,10 @@ func (s *Server) Close() error {
 		s.closeErr = s.wtServer.Close()
 		// Sessions that are still running report their end when it comes, so
 		// the providers stay open until the last one has.
+		closing.Store(s, nil)
 		s.acct.whenIdle(func() {
 			go func() {
+				defer closing.Delete(s)
 				ctx, cancel := context.WithTimeout(context.Background(), backendCloseWait)
 				defer cancel()
 				if err := s.closeBackends(ctx); err != nil {
@@ -323,6 +325,31 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.Close()
 	s.acct.endAll(auth.CauseAdminReboot)
 	return errors.Join(err, s.closeBackends(ctx))
+}
+
+// closing holds the closed servers that still have sessions to report or
+// providers to flush.
+var closing sync.Map
+
+// ShutdownClosed is Shutdown for every server that was closed earlier and has
+// not finished, for a process that is exiting after a reload.
+func ShutdownClosed(ctx context.Context) error {
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	closing.Range(func(s, _ any) bool {
+		wg.Go(func() {
+			err := s.(*Server).Shutdown(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			errs = append(errs, err)
+		})
+		return true
+	})
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // HasAccounting reports whether sessions are recorded, so that a caller knows to
