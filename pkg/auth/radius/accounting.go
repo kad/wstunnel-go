@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"layeh.com/radius"
 	"layeh.com/radius/rfc2865"
@@ -162,13 +163,22 @@ func (b *backend) accountingRequest(rec acctRecord) (*radius.Packet, error) {
 	// An attribute cannot be empty, so absent values are left out.
 	text := func(value string, set func(*radius.Packet, string) error) {
 		if value != "" {
-			errs = append(errs, set(p, value[:min(len(value), maxUserName)]))
+			errs = append(errs, set(p, truncate(value, maxUserName)))
 		}
 	}
 	text(rec.User, rfc2865.UserName_SetString)
 	text(clientHost(rec.ClientAddr), rfc2865.CallingStationID_SetString)
 	text(rec.Destination, rfc2865.CalledStationID_SetString)
 	text(rec.VisitorAddr, rfc2869.ConnectInfo_SetString)
+
+	// When it happened: the record may have waited in the queue.
+	if !rec.Start.IsZero() {
+		at := rec.Start
+		if rec.status == rfc2866.AcctStatusType_Value_Stop {
+			at = at.Add(rec.Duration)
+		}
+		errs = append(errs, rfc2869.EventTimestamp_Set(p, at))
+	}
 
 	if rec.status == rfc2866.AcctStatusType_Value_Stop {
 		cause := rfc2866.AcctTerminateCause_Value_UserRequest
@@ -190,4 +200,15 @@ func (b *backend) accountingRequest(rec acctRecord) (*radius.Packet, error) {
 		}
 	}
 	return p, nil
+}
+
+// truncate cuts s to at most n bytes without splitting a character.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

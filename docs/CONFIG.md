@@ -345,7 +345,7 @@ radius:
   secret: "<shared secret>"                # or secret_file: /etc/wstunnel/radius.secret
   nas_identifier: gateway-1                # default "wstunnel"
   timeout: 3s                              # for one login, all resends included
-  retries: 2                               # resends within the timeout
+  retries: 2                               # resends within the timeout, 0 to 10
 
 users:
   - name: admin
@@ -369,6 +369,8 @@ restrictions:
 - For any other name, the Basic password or the Bearer token is sent as the RADIUS cleartext password. With Bearer the user name is the last path segment, as for local users.
 - A RADIUS reject is final and gets `401`. `Access-Challenge` counts as a reject.
 - When the RADIUS server does not answer, or too many checks are already waiting, the client gets `503` with `Retry-After`.
+- Anchor `User` patterns (`^alice$`). With RADIUS the server decides which names exist, and `alice` also matches `alice@other`. It may also accept variants such as a different case or a trailing space as the same person.
+- Response times, and `503` while RADIUS is down, can show a caller which names are defined locally.
 - RADIUS PAP carries at most 128 bytes of password, so a longer password or token is rejected.
 
 #### Accounting
@@ -378,6 +380,7 @@ With `acct_server` set, every session sends `Start` and `Stop`, for local users 
 | Attribute | Value |
 |-----------|-------|
 | `Acct-Status-Type` | `Start` or `Stop` |
+| `Event-Timestamp` | when the session started (`Start`) or ended (`Stop`) |
 | `Acct-Session-Id` | random, one per session |
 | `User-Name` | authenticated user; left out without authentication |
 | `NAS-Identifier` | `nas_identifier` |
@@ -389,7 +392,7 @@ With `acct_server` set, every session sends `Start` and `Stop`, for local users 
 | `Acct-Session-Time` | seconds (`Stop`) |
 | `Acct-Terminate-Cause` | `User-Request`, or `Admin-Reboot` when the server shuts down (`Stop`) |
 
-Accounting never delays or fails a tunnel. A record is tried three times, spread over `timeout`, and then logged and dropped, as is a record that finds the queue full. On shutdown the server waits up to 10 seconds to send the `Stop` records.
+Accounting never delays or fails a tunnel. A record is tried three times, spread over `timeout` (each waits `timeout` divided by `retries + 1`), and then logged and dropped, as is a record that finds the queue full. On shutdown the server waits up to 10 seconds to send the `Stop` records, and logs a warning for any it could not send. Strings longer than 253 bytes are cut.
 
 The Go client keeps an idle forward UDP tunnel open until it exits, so the `Stop` for such a session arrives then.
 
