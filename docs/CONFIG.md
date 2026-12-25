@@ -403,7 +403,7 @@ With `acct_server` set, every session sends `Start` and `Stop`, for local users 
 | `Acct-Session-Time` | seconds (`Stop`) |
 | `Acct-Terminate-Cause` | `User-Request`, or `Admin-Reboot` when the server shuts down (`Stop`) |
 
-Accounting never delays or fails a tunnel. A record is tried three times, spread over `timeout` (each waits `timeout` divided by `retries + 1`), and then logged and dropped, as is a record that finds the queue full. On shutdown the server waits up to 10 seconds to send the `Stop` records, and logs a warning for any it could not send. Strings longer than 253 bytes are cut.
+Accounting never delays or fails a tunnel. A record is tried three times, spread over `timeout` (a third each, whatever `retries` is), and then logged and dropped, as is a record that finds the queue full. On shutdown the server refuses new tunnels, cuts the open ones so that their `Stop` carries the final counts, and waits up to 10 seconds to send the `Stop` records, and logs a warning for any it could not send. Strings longer than 253 bytes are cut.
 
 The Go client keeps an idle forward UDP tunnel open until it exits, so the `Stop` for such a session arrives then.
 

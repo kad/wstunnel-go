@@ -29,6 +29,10 @@ type config struct {
 // resend is how long to wait for a reply before sending the request again.
 func (c config) resend() time.Duration { return c.timeout / time.Duration(c.retries+1) }
 
+// acctWait is what each accounting attempt gets, so that all of them together
+// take the timeout.
+func (c config) acctWait() time.Duration { return c.timeout / acctAttempts }
+
 // parse validates the radius section. The secret file is read here, so that a
 // missing one stops the server from starting.
 func parse(n *yaml.Node) (auth.Parsed, error) {
@@ -47,6 +51,10 @@ func parse(n *yaml.Node) (auth.Parsed, error) {
 	}{NASIdentifier: "wstunnel", Timeout: "3s"}
 	if err := n.Decode(&raw); err != nil {
 		return none, err
+	}
+
+	if len(raw.NASIdentifier) > maxUserName {
+		return none, fmt.Errorf("nas_identifier: at most %d bytes", maxUserName)
 	}
 
 	cfg := config{authServer: raw.AuthServer, acctServer: raw.AcctServer, nas: raw.NASIdentifier, retries: 2}

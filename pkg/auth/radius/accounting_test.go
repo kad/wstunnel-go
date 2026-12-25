@@ -194,3 +194,36 @@ func TestParseRefusesTooManyRetries(t *testing.T) {
 		t.Fatalf("err = %v, want a retries error", err)
 	}
 }
+
+// Accounting makes its own number of attempts, so the login's retries must not
+// stretch or shrink them.
+func TestAccountingAttemptsIgnoreLoginRetries(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := conn.LocalAddr().String()
+	_ = conn.Close()
+	b := backendFor(t, acctSection(addr)+"retries: 0\n") // timeout 300ms
+
+	start := time.Now()
+	b.Start(auth.Record{SessionID: "x"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 450*time.Millisecond {
+		t.Fatalf("three attempts took %v, want about the 300ms timeout", d)
+	}
+}
+
+func TestParseRefusesALongNASIdentifier(t *testing.T) {
+	var n yaml.Node
+	if err := yaml.Unmarshal([]byte("auth_server: h:1812\nsecret: s\nnas_identifier: "+strings.Repeat("n", 254)+"\n"), &n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parse(n.Content[0]); err == nil || !strings.Contains(err.Error(), "nas_identifier") {
+		t.Fatalf("err = %v, want a nas_identifier error", err)
+	}
+}

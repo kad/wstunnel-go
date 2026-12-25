@@ -121,7 +121,7 @@ func (b *backend) send(ctx context.Context, rec acctRecord) {
 		var packet *radius.Packet
 		if packet, err = b.accountingRequest(rec); err == nil {
 			for attempt := 1; ; attempt++ {
-				next := time.After(b.cfg.resend())
+				next := time.After(b.cfg.acctWait())
 				if err = b.exchangeAccounting(ctx, packet); err == nil {
 					return
 				}
@@ -140,7 +140,7 @@ func (b *backend) send(ctx context.Context, rec acctRecord) {
 }
 
 func (b *backend) exchangeAccounting(ctx context.Context, packet *radius.Packet) error {
-	ctx, cancel := context.WithTimeout(ctx, b.cfg.resend())
+	ctx, cancel := context.WithTimeout(ctx, b.cfg.acctWait())
 	defer cancel()
 	client := radius.Client{MaxPacketErrors: 10}
 	reply, err := client.Exchange(ctx, packet, b.cfg.acctServer)
