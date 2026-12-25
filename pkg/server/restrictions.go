@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,16 +20,22 @@ import (
 type RestrictionsRules struct {
 	Restrictions []RestrictionConfig `yaml:"restrictions"`
 	Users        []UserConfig        `yaml:"users"`
+	// AuthProviders orders the login checks. "local" (the users section) is
+	// implicit and always first.
+	AuthProviders []string `yaml:"auth_providers"`
 
+	// providers are the external providers' parsed sections.
+	providers []namedProvider
 	// usersKeyPresent is set when the file has a users key, even an empty one.
 	// That turns authentication on, so an empty list refuses every request.
 	usersKeyPresent bool
 }
 
-// authEnabled reports whether requests must authenticate against the users
-// section.
+// authEnabled reports whether requests must authenticate, against the users
+// section or an external provider.
 func (r *RestrictionsRules) authEnabled() bool {
-	return r.usersKeyPresent || len(r.Users) > 0
+	return r.usersKeyPresent || len(r.Users) > 0 ||
+		slices.ContainsFunc(r.providers, func(p namedProvider) bool { return p.listed })
 }
 
 type RestrictionConfig struct {
@@ -448,7 +455,8 @@ func (r *RestrictionsRules) Validate(claims *protocol.JwtTunnelConfig, path stri
 // key. A custom decoder does not inherit the KnownFields of LoadRestrictions,
 // so the checks run here, and yaml.Unmarshal fails closed the same way.
 func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
-	if err := yamlkeys.Check(value, "restrictions", "users"); err != nil {
+	keys := append([]string{"restrictions", "users", "auth_providers"}, providerNames()...)
+	if err := yamlkeys.Check(value, keys...); err != nil {
 		return err
 	}
 	var raw struct {
@@ -468,7 +476,7 @@ func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
 			return err
 		}
 	}
-	var top map[string]any
+	var top map[string]yaml.Node
 	if err := value.Decode(&top); err != nil {
 		return err
 	}
@@ -479,5 +487,10 @@ func (r *RestrictionsRules) UnmarshalYAML(value *yaml.Node) error {
 	}
 	*r = RestrictionsRules(p)
 	_, r.usersKeyPresent = top["users"]
+	providers, err := parseProviders(r.AuthProviders, top)
+	if err != nil {
+		return err
+	}
+	r.providers = providers
 	return nil
 }
