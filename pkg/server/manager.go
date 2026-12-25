@@ -591,6 +591,13 @@ func (m *ReverseTunnelManager) getOrCreateListener(claims *protocol.JwtTunnelCon
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Close has released, or is about to take this lock to release, every
+	// listener; one opened now would stay open.
+	select {
+	case <-m.stop:
+		return nil, bindAddr, fmt.Errorf("the server is closing")
+	default:
+	}
 	tl, ok := m.listeners[bindAddr]
 	if ok && tl.owner != claims.Owner {
 		// A bind address belongs to the user that opened it; sharing it would

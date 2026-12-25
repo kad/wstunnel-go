@@ -290,7 +290,8 @@ func (s *Server) StartError() error { return s.startErr }
 
 // Close ends the server's long-lived work: every tun session is closed, the
 // reverse-tunnel listeners are released, and a WebTransport listener started by
-// Start is shut down. A closed server refuses new tun sessions.
+// Start is shut down. A closed server refuses new tun sessions, and with auth
+// providers, which it is about to close, every new tunnel.
 //
 // Close does not stop the HTTP listener that Start opened (end Start by closing
 // that listener's process or by embedding the server behind another HTTP server,
@@ -298,6 +299,9 @@ func (s *Server) StartError() error { return s.startErr }
 // are left to finish. Close is safe to call more than once.
 func (s *Server) Close() error {
 	s.closeOnce.Do(func() {
+		if len(s.backends) > 0 {
+			s.acct.refuse()
+		}
 		s.cancel()
 		s.rvMgr.Close()
 		s.closeErr = s.wtServer.Close()
@@ -391,6 +395,16 @@ func (s *Server) closeBackends(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("auth providers still closing: %w", ctx.Err())
 	}
+}
+
+// authenticate checks the request's credentials. An exiting process stops
+// waiting for a provider that has not answered.
+func (s *Server) authenticate(r *http.Request) (string, error) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(s.acct.exiting(), cancel)
+	defer stop()
+	return s.rules.AuthenticateClient(ctx, r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
 }
 
 // dialTarget connects a forward tunnel. An exiting process gives up on the
@@ -578,9 +592,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Counted from before authentication, so that a reload landing while a
+	// provider is still answering leaves that provider open.
+	done, ok := s.acct.admit()
+	if !ok {
+		http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	// A WebSocket tunnel outlives this handler, and takes done with it.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			done()
+		}
+	}()
+
 	// Authenticate the user before reading the tunnel token, so an unknown
 	// caller learns nothing about the rules.
-	user, err := s.rules.AuthenticateClient(r.Context(), r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
+	user, err := s.authenticate(r)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("Authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
@@ -647,19 +676,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), tunAdmitStatus(err))
 		return
 	}
-
-	done, ok := s.acct.admit()
-	if !ok {
-		http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
-		return
-	}
-	// A WebSocket tunnel outlives this handler, and takes done with it.
-	handedOff := false
-	defer func() {
-		if !handedOff {
-			done()
-		}
-	}()
 
 	// If HTTP/2 and not a websocket upgrade, handle as HTTP/2 tunnel
 	isWebsocket := strings.ToLower(r.Header.Get("Upgrade")) == "websocket"

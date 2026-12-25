@@ -55,7 +55,7 @@ const webTransportAuthTimeout = 10 * time.Second
 // authenticate checks the request's credentials against the users section. On
 // failure it writes the 401 response itself and returns false.
 func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Request) (string, bool) {
-	user, err := w.server.rules.AuthenticateClient(r.Context(), r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
+	user, err := w.server.authenticate(r)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("WebTransport authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
@@ -138,6 +138,15 @@ func (w *WebTransportServer) Start(bindAddr string, tlsConfig *tls.Config) error
 				return
 			}
 		}
+
+		// As in ServeHTTP, counted from before authentication. The streams of
+		// the session are counted one by one.
+		done, ok := w.server.acct.admit()
+		if !ok {
+			http.Error(rw, "Server is shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		defer done()
 
 		// Authenticate before Upgrade, so a rejected client gets no session.
 		user, ok := w.authenticate(rw, r)

@@ -13,12 +13,6 @@ import (
 	"github.com/kad/wstunnel-go/pkg/protocol"
 )
 
-func admittedTunnels(s *Server) int {
-	s.acct.mu.Lock()
-	defer s.acct.mu.Unlock()
-	return s.acct.admitted
-}
-
 // stuckListener returns the address of a socket that never completes another
 // handshake, so a dial to it stays pending.
 func stuckListener(t *testing.T) string {

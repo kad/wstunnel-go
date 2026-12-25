@@ -126,8 +126,9 @@ func TestCountedConnKeepsDatagramSemantics(t *testing.T) {
 }
 
 // accountingServer starts a server for one user that reports to sink, and
-// returns the URL for a client of the given transport.
-func accountingServer(t *testing.T, scheme, mode string, sink *fakeAccounter) (*Server, string) {
+// returns the URL for a client of the given transport. setup changes the server
+// before it starts.
+func accountingServer(t *testing.T, scheme, mode string, sink *fakeAccounter, setup ...func(*Server)) (*Server, string) {
 	t.Helper()
 	cfg := Config{WebsocketProtocol: mode}
 	var addr string
@@ -148,6 +149,9 @@ func accountingServer(t *testing.T, scheme, mode string, sink *fakeAccounter) (*
 	s.SetRules(rules)
 	s.acct = newTracker([]auth.Accounter{sink})
 	s.rvMgr.acct = s.acct
+	for _, f := range setup {
+		f(s)
+	}
 	if scheme != "wts" {
 		// A server the test can stop, so clients left running reach nothing.
 		// Cleanups run last first: the tunnels are ended, then the server.
