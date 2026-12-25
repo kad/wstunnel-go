@@ -91,6 +91,10 @@ type PacketDest interface{ DatagramWrites() }
 
 func isPacketDest(w io.Writer) bool { return isPacket(w) }
 
+// IsPacket reports whether v carries datagrams, so that a wrapper around it can
+// say the same.
+func IsPacket(v any) bool { return isPacket(v) }
+
 // isPacket reports whether v carries datagrams: a net.PacketConn (a UDP socket)
 // or a PacketDest.
 func isPacket(v any) bool {

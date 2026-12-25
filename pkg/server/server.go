@@ -100,10 +100,10 @@ type Server struct {
 	rules    *RestrictionsRules
 	wtServer *WebTransportServer
 
-	// backends are the started external providers, and accounters those of
-	// them that record sessions.
-	backends   []auth.Backend
-	accounters []auth.Accounter
+	// backends are the started external providers. acct reports sessions to
+	// those of them that record them.
+	backends []auth.Backend
+	acct     *tracker
 
 	tunFlowSlots    chan struct{} // shared by all tun sessions
 	tunSessionSlots chan struct{}
@@ -256,8 +256,8 @@ func NewServer(config Config) *Server {
 		rvMgr:  NewReverseTunnelManager(config.SocketSoMark, config.RemoteToLocalServerIdleTimeout).withPingInterval(config.WebsocketPingFrequency).withCookieSigner(cookieSigner(config.JWTSecret)),
 		rules:  rules,
 
-		backends:   backends,
-		accounters: accounters,
+		backends: backends,
+		acct:     newTracker(accounters),
 
 		tunFlowSlots:    make(chan struct{}, config.TunMaxFlows),
 		tunSessionSlots: make(chan struct{}, config.TunMaxSessions),
@@ -649,6 +649,8 @@ func (s *Server) handleConnection(wsConn *wst.Conn, claims *protocol.JwtTunnelCo
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn, done := s.account(claims, targetAddr, conn)
+		defer done()
 
 		stop, live := tunnel.WatchWst(wsConn, s.Config.WebsocketPingFrequency, "id", claims.ID)
 		tunnel.PipeLive(conn, wsConn, live)
@@ -701,6 +703,8 @@ func (s *Server) handleGorillaConnection(wsConn *websocket.Conn, claims *protoco
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn, done := s.account(claims, targetAddr, conn)
+		defer done()
 
 		stop, live := tunnel.WatchGorilla(wsConn, s.Config.WebsocketPingFrequency, "id", claims.ID)
 		tunnel.PipeGorillaLive(conn, wsConn, live)
@@ -811,6 +815,8 @@ func (s *Server) handleHttp2Connection(w http.ResponseWriter, r *http.Request, c
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn, done := s.account(claims, targetAddr, conn)
+		defer done()
 
 		tunnel.PipeBiDir(conn, rwc)
 		return
@@ -884,7 +890,9 @@ func (s *Server) serveTun(pc tun.PacketConn, claims *protocol.JwtTunnelConfig, r
 		return
 	}
 	log.Info("Accepted tun session", "mtu", claims.Protocol.Tun.Mtu)
-	err := tun.Serve(s.ctx, pc, tun.Options{
+	acct := s.acct.begin(claims.Owner, claims.ClientAddr, "tun", "")
+	defer acct.end(auth.CauseUserRequest)
+	err := tun.Serve(s.ctx, acct.packets(pc), tun.Options{
 		MTU:             uint32(claims.Protocol.Tun.Mtu),
 		Authorize:       func(f tun.Flow) bool { return s.authorizeTunFlow(rule, f) },
 		UDPIdleTimeout:  s.Config.TunUdpTimeout,
