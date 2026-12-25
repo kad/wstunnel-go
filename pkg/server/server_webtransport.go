@@ -47,6 +47,7 @@ type webTransportRequest struct {
 	auth       string
 	commonName string
 	user       string
+	clientAddr string
 }
 
 const webTransportAuthTimeout = 10 * time.Second
@@ -54,7 +55,7 @@ const webTransportAuthTimeout = 10 * time.Second
 // authenticate checks the request's credentials against the users section. On
 // failure it writes the 401 response itself and returns false.
 func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Request) (string, bool) {
-	user, err := w.server.rules.Authenticate(r.Context(), r.Header.Get("Authorization"), r.URL.Path)
+	user, err := w.server.rules.AuthenticateClient(r.Context(), r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("WebTransport authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
@@ -147,6 +148,8 @@ func (w *WebTransportServer) Start(bindAddr string, tlsConfig *tls.Config) error
 			path: r.URL.Path,
 			auth: r.Header.Get("Authorization"),
 			user: user,
+
+			clientAddr: r.RemoteAddr,
 		}
 		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 			request.commonName = r.TLS.PeerCertificates[0].Subject.CommonName
@@ -248,7 +251,7 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 		return
 	}
 	normalizeTunClaims(claims)
-	claims.Owner = request.user
+	claims.Owner, claims.ClientAddr = request.user, request.clientAddr
 	slog.Info("Accepted WebTransport tunnel", "id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port)
 	defer logTunnelClosed(claims, "webtransport", time.Now())
 
