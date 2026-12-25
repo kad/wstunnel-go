@@ -794,6 +794,11 @@ func (m *ReverseTunnelManager) runListener(tl *tunnelListener) {
 func (m *ReverseTunnelManager) handleIncoming(tl *tunnelListener, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	defer m.updateActivePipes(tl, -1)
+	done, ok := m.acct.admit()
+	if !ok {
+		return
+	}
+	defer done()
 
 	var targetHost string
 	var targetPort uint16
