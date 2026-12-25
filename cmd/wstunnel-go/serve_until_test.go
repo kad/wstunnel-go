@@ -31,3 +31,18 @@ func TestServeUntilReportsAStartError(t *testing.T) {
 		t.Fatalf("err = %v, shutdown ran: %v", err, shut)
 	}
 }
+
+// Records left unsent are lost either way; a service manager should not call
+// the stop a failure because of them.
+func TestServeUntilOnlyWarnsAboutAShutdownError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	block := make(chan struct{})
+	defer close(block)
+	err := serveUntil(ctx,
+		func() error { <-block; return nil },
+		func(context.Context) error { return errors.New("records left unsent") })
+	if err != nil {
+		t.Fatalf("err = %v, want a clean exit", err)
+	}
+}
