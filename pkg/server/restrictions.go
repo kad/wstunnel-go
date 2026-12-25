@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/kad/wstunnel-go/internal/yamlkeys"
+	"github.com/kad/wstunnel-go/pkg/auth"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 	"go.yaml.in/yaml/v3"
 )
@@ -26,6 +27,9 @@ type RestrictionsRules struct {
 
 	// providers are the external providers' parsed sections.
 	providers []namedProvider
+	// backends are the started providers that check logins, in listed order.
+	// NewServer fills it.
+	backends []auth.Provider
 	// usersKeyPresent is set when the file has a users key, even an empty one.
 	// That turns authentication on, so an empty list refuses every request.
 	usersKeyPresent bool

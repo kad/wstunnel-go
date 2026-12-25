@@ -6,12 +6,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/kad/wstunnel-go/pkg/auth"
 )
 
 // ErrAuthFailed means the credentials were absent or wrong.
@@ -93,13 +97,19 @@ func (r *RestrictionsRules) AuthenticateRequest(ctx context.Context, authHeader,
 	return user, err == nil
 }
 
-// Authenticate checks the request's credentials against the users section.
-// Basic takes the user name from the header. Bearer takes it from the last
-// non-empty path segment. With no users configured there is nothing to check
-// and the request passes with an empty name. It returns ErrAuthFailed for bad
-// credentials, ErrAuthBusy when overloaded, or the context's error when the
-// request is canceled.
+// Authenticate is AuthenticateClient for a caller that has no client address.
 func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path string) (string, error) {
+	return r.AuthenticateClient(ctx, authHeader, path, "")
+}
+
+// AuthenticateClient checks the request's credentials. Basic takes the user name
+// from the header. Bearer takes it from the last non-empty path segment. A name
+// defined in the users section is checked there only; any other name goes to the
+// external providers in order. With authentication off there is nothing to check
+// and the request passes with an empty name. It returns ErrAuthFailed for bad
+// credentials, ErrAuthBusy when overloaded or a provider cannot answer, or the
+// context's error when the request is canceled.
+func (r *RestrictionsRules) AuthenticateClient(ctx context.Context, authHeader, path, clientAddr string) (string, error) {
 	if r == nil || !r.authEnabled() {
 		return "", nil
 	}
@@ -118,6 +128,9 @@ func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path s
 			return "", ErrAuthFailed
 		}
 		name, password, found := strings.Cut(string(raw), ":")
+		if found && r.external(name) {
+			return r.askProviders(ctx, auth.Request{User: name, Secret: password, ClientAddr: clientAddr})
+		}
 		u := r.findUser(name)
 		hash := dummyBcrypt()
 		// An empty password is never a credential, even if a hash of it is stored.
@@ -142,7 +155,11 @@ func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path s
 		if value == "" {
 			return "", ErrAuthFailed
 		}
-		u := r.findUser(lastPathSegment(path))
+		name := lastPathSegment(path)
+		if r.external(name) {
+			return r.askProviders(ctx, auth.Request{User: name, Secret: value, ClientAddr: clientAddr})
+		}
+		u := r.findUser(name)
 		if u == nil || u.TokenSHA256 == "" {
 			return "", ErrAuthFailed
 		}
@@ -151,6 +168,60 @@ func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path s
 			return "", ErrAuthFailed
 		}
 		return u.Name, nil
+	}
+	return "", ErrAuthFailed
+}
+
+// external reports whether name is for the external providers to judge. A name
+// defined locally is not, in any letter case: many directories treat "Alice" and
+// "alice" as one person, and a mistyped local password must not leave the server.
+func (r *RestrictionsRules) external(name string) bool {
+	if name == "" || !slices.ContainsFunc(r.providers, func(p namedProvider) bool { return p.listed }) {
+		return false
+	}
+	return !slices.ContainsFunc(r.Users, func(u UserConfig) bool { return strings.EqualFold(u.Name, name) })
+}
+
+// externalSlots bounds requests in flight to external providers. One that finds
+// it full is refused at once, so a slow provider cannot queue handlers.
+var externalSlots = make(chan struct{}, 256)
+
+func (r *RestrictionsRules) askProviders(ctx context.Context, req auth.Request) (string, error) {
+	if req.Secret == "" {
+		return "", ErrAuthFailed
+	}
+	// Providers that were listed but never started must not be skipped.
+	listed := 0
+	for _, p := range r.providers {
+		if p.listed {
+			listed++
+		}
+	}
+	if len(r.backends) != listed {
+		return "", ErrAuthBusy
+	}
+	select {
+	case externalSlots <- struct{}{}:
+	default:
+		return "", ErrAuthBusy
+	}
+	defer func() { <-externalSlots }()
+
+	for _, p := range r.backends {
+		err := p.Authenticate(ctx, req)
+		switch {
+		case err == nil:
+			return req.User, nil
+		case errors.Is(err, auth.ErrUnknownUser):
+			continue
+		case errors.Is(err, auth.ErrRejected):
+			return "", ErrAuthFailed
+		case ctx.Err() != nil:
+			return "", ctx.Err()
+		default:
+			slog.Warn("Authentication provider unavailable", "err", err)
+			return "", ErrAuthBusy
+		}
 	}
 	return "", ErrAuthFailed
 }
