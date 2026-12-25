@@ -161,7 +161,8 @@ test-radius-interop: build-caddy-radius ## Run the RADIUS end-to-end tests, Cadd
 
 # A remote "xcaddy build" ignores the replace directive in pkg/caddy/go.mod and
 # takes the root module version written there, so a new release commits its own
-# version into that file first and tags that commit.
+# version into that file first and tags that commit. Only that case has a commit
+# to push with its tags: a backfill must not publish what the current branch holds.
 .PHONY: tag
 tag: export VERSION := $(VERSION)
 tag: ## Set the root version in pkg/caddy, commit, and create both tags (e.g., make tag VERSION=0.0.4)
@@ -205,7 +206,8 @@ tag: ## Set the root version in pkg/caddy, commit, and create both tags (e.g., m
 		fi; \
 	done; \
 	echo "Prepared $$root and $$caddy at $$commit"; \
-	echo "To publish: git push --atomic origin HEAD refs/tags/$$root refs/tags/$$caddy"
+	head=""; if [ "$$commit" = "$$(git rev-parse HEAD)" ]; then head="HEAD "; fi; \
+	echo "To publish: git push --atomic origin $${head}refs/tags/$$root refs/tags/$$caddy"
 
 .PHONY: clean
 clean: ## Clean build artifacts
