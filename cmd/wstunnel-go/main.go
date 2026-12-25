@@ -797,5 +797,10 @@ func serveUntil(ctx context.Context, start func() error, shutdown func(context.C
 	}
 	wait, cancel := context.WithTimeout(context.Background(), shutdownWait)
 	defer cancel()
-	return errors.Join(err, shutdown(wait))
+	// A service manager would call the stop failed for records that are lost
+	// either way, so this is only logged.
+	if serr := shutdown(wait); serr != nil {
+		slog.Warn("Did not shut down cleanly", "err", serr)
+	}
+	return err
 }
