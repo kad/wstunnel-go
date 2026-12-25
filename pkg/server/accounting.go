@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"net"
@@ -20,7 +21,11 @@ type tracker struct {
 
 	mu   sync.Mutex
 	open map[*acctSession]struct{}
-	idle []func()
+	// admitted counts the tunnel handlers that are running. One may still be
+	// dialing its target, and will report a session afterwards.
+	admitted int
+	ending   bool // the process is exiting: no new tunnels, open ones are cut
+	idle     []func()
 }
 
 func newTracker(sinks []auth.Accounter) *tracker {
@@ -34,7 +39,40 @@ type acctSession struct {
 	rec     auth.Record
 	in, out atomic.Uint64
 	once    sync.Once
+	cut     func() error // closes the far side; guarded by t.mu
 }
+
+// admit is called for every tunnel before it can begin a session, and done when
+// its handler returns. It refuses tunnels once the process is exiting.
+func (t *tracker) admit() (done func(), ok bool) {
+	if t == nil {
+		return func() {}, true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ending {
+		return nil, false
+	}
+	t.admitted++
+	return func() { t.release(func() { t.admitted-- }) }, true
+}
+
+// release applies change, and runs what was waiting for the tracker to be idle.
+func (t *tracker) release(change func()) {
+	t.mu.Lock()
+	change()
+	var idle []func()
+	if t.isIdle() {
+		idle, t.idle = t.idle, nil
+	}
+	t.mu.Unlock()
+	for _, f := range idle {
+		f()
+	}
+}
+
+// isIdle needs t.mu.
+func (t *tracker) isIdle() bool { return len(t.open) == 0 && t.admitted == 0 }
 
 // begin reports the start of a session, and returns nil when nothing records
 // sessions.
@@ -75,26 +113,50 @@ func (a *acctSession) end(cause auth.Cause) {
 		rec.Cause = cause
 
 		t := a.t
-		t.mu.Lock()
-		for _, s := range t.sinks {
-			s.Stop(rec)
-		}
-		delete(t.open, a)
-		var idle []func()
-		if len(t.open) == 0 {
-			idle, t.idle = t.idle, nil
-		}
-		t.mu.Unlock()
-		for _, f := range idle {
-			f()
-		}
+		t.release(func() {
+			// Cutting a tunnel ends its handler, which does not know why.
+			if t.ending {
+				rec.Cause = auth.CauseAdminReboot
+			}
+			for _, s := range t.sinks {
+				s.Stop(rec)
+			}
+			delete(t.open, a)
+		})
 	})
 }
 
-// whenIdle runs f once no session is open, now if none is.
+// stop refuses new tunnels and cuts the open ones, so that each handler reports
+// the final counts of its session.
+func (t *tracker) stop() {
+	t.mu.Lock()
+	t.ending = true
+	var cuts []func() error
+	for a := range t.open {
+		if a.cut != nil {
+			cuts = append(cuts, a.cut)
+		}
+	}
+	t.mu.Unlock()
+	for _, cut := range cuts {
+		_ = cut()
+	}
+}
+
+// drain waits until no tunnel is left, or ctx ends.
+func (t *tracker) drain(ctx context.Context) {
+	idle := make(chan struct{})
+	t.whenIdle(func() { close(idle) })
+	select {
+	case <-idle:
+	case <-ctx.Done():
+	}
+}
+
+// whenIdle runs f once no tunnel is left, now if none is.
 func (t *tracker) whenIdle(f func()) {
 	t.mu.Lock()
-	if len(t.open) > 0 {
+	if !t.isIdle() {
 		t.idle = append(t.idle, f)
 		t.mu.Unlock()
 		return
@@ -144,6 +206,13 @@ func (countedDatagrams) DatagramWrites() {}
 func (a *acctSession) conn(c net.Conn) net.Conn {
 	if a == nil {
 		return c
+	}
+	a.t.mu.Lock()
+	a.cut = c.Close
+	ending := a.t.ending
+	a.t.mu.Unlock()
+	if ending {
+		_ = c.Close() // admitted before the exit began, connected after it
 	}
 	if tunnel.IsPacket(c) {
 		return countedDatagrams{countedConn{c, a}}

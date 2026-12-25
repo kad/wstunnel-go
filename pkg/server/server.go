@@ -102,11 +102,12 @@ type Server struct {
 
 	// backends are the started external providers. acct reports sessions to
 	// those of them that record them.
-	startErr     error
-	backends     []auth.Backend
-	acct         *tracker
-	backendsOnce sync.Once
-	backendsErr  error
+	startErr       error
+	backends       []auth.Backend
+	acct           *tracker
+	backendsOnce   sync.Once
+	backendsErr    error
+	backendsClosed chan struct{}
 
 	tunFlowSlots    chan struct{} // shared by all tun sessions
 	tunSessionSlots chan struct{}
@@ -262,9 +263,10 @@ func NewServer(config Config) *Server {
 		rvMgr:  NewReverseTunnelManager(config.SocketSoMark, config.RemoteToLocalServerIdleTimeout).withPingInterval(config.WebsocketPingFrequency).withCookieSigner(cookieSigner(config.JWTSecret)),
 		rules:  rules,
 
-		startErr: startErr,
-		backends: backends,
-		acct:     newTracker(accounters),
+		startErr:       startErr,
+		backends:       backends,
+		backendsClosed: make(chan struct{}),
+		acct:           newTracker(accounters),
 
 		tunFlowSlots:    make(chan struct{}, config.TunMaxFlows),
 		tunSessionSlots: make(chan struct{}, config.TunMaxSessions),
@@ -319,13 +321,25 @@ func (s *Server) Close() error {
 // backendCloseWait bounds flushing what a provider still has queued.
 const backendCloseWait = 10 * time.Second
 
-// Shutdown is Close for a process that is exiting: the sessions still open are
-// reported as ended now, and the providers are flushed, until ctx ends.
+// Shutdown is Close for a process that is exiting. With accounting, new tunnels
+// are refused and the open ones cut before they are reported as ended, and the
+// providers are flushed, until ctx ends.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if !s.HasAccounting() {
+		return errors.Join(s.Close(), s.closeBackends(ctx))
+	}
+	s.acct.stop()
 	err := s.Close()
-	s.acct.endAll(auth.CauseAdminReboot)
+	drain, cancel := context.WithTimeout(ctx, drainWait)
+	defer cancel()
+	s.acct.drain(drain)
+	s.acct.endAll(auth.CauseAdminReboot) // whatever did not end by itself
 	return errors.Join(err, s.closeBackends(ctx))
 }
+
+// drainWait bounds how long Shutdown waits for the cut tunnels to end, which
+// leaves the rest of its time for sending their records.
+const drainWait = 3 * time.Second
 
 // closing holds the closed servers that still have sessions to report or
 // providers to flush.
@@ -358,15 +372,25 @@ func (s *Server) HasAccounting() bool {
 	return s.acct != nil && len(s.acct.sinks) > 0
 }
 
+// closeBackends closes the providers once, and waits for that until ctx ends,
+// whichever caller started it.
 func (s *Server) closeBackends(ctx context.Context) error {
 	s.backendsOnce.Do(func() {
-		var errs []error
-		for _, b := range s.backends {
-			errs = append(errs, b.Close(ctx))
-		}
-		s.backendsErr = errors.Join(errs...)
+		go func() {
+			defer close(s.backendsClosed)
+			var errs []error
+			for _, b := range s.backends {
+				errs = append(errs, b.Close(ctx))
+			}
+			s.backendsErr = errors.Join(errs...)
+		}()
 	})
-	return s.backendsErr
+	select {
+	case <-s.backendsClosed:
+		return s.backendsErr
+	case <-ctx.Done():
+		return fmt.Errorf("auth providers still closing: %w", ctx.Err())
+	}
 }
 
 // parseJWTClaims verifies the token and returns its claims. It refuses a claim
@@ -617,6 +641,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	done, ok := s.acct.admit()
+	if !ok {
+		http.Error(w, "Server is shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	// A WebSocket tunnel outlives this handler, and takes done with it.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			done()
+		}
+	}()
+
 	// If HTTP/2 and not a websocket upgrade, handle as HTTP/2 tunnel
 	isWebsocket := strings.ToLower(r.Header.Get("Upgrade")) == "websocket"
 	if r.ProtoAtLeast(2, 0) && !isWebsocket {
@@ -655,7 +692,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		slog.Info("Accepted gorilla tunnel", "id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "client", r.RemoteAddr, "subprotocol", wsConn.Subprotocol())
-		go s.handleGorillaConnection(wsConn, claims, rule)
+		handedOff = true
+		go func() {
+			defer done()
+			s.handleGorillaConnection(wsConn, claims, rule)
+		}()
 		return
 	}
 
@@ -688,7 +729,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slog.Info("Accepted tunnel", "id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "client", r.RemoteAddr, "subprotocol", wsConn.Subprotocol())
-	go s.handleConnection(wsConn, claims, rule)
+	handedOff = true
+	go func() {
+		defer done()
+		s.handleConnection(wsConn, claims, rule)
+	}()
 }
 
 // logTunnelClosed is deferred by each transport handler; the handler runs for

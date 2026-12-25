@@ -266,6 +266,11 @@ func (m *ReverseTunnelManager) runUDPSessions(tl *tunnelListener, pc net.PacketC
 func (m *ReverseTunnelManager) serveUDPPeer(tl *tunnelListener, p *udpPeer, timeout time.Duration, target *socks5Target) {
 	defer m.updateActivePipes(tl, -1)
 	defer func() { _ = p.Close() }()
+	release, ok := m.acct.admit()
+	if !ok {
+		return
+	}
+	defer release()
 
 	// The peer's idle time runs from the moment it appeared, not from when a
 	// client turned up: with no client parked, acquiring waits up to ten seconds,

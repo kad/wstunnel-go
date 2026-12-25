@@ -231,6 +231,12 @@ func (w *WebTransportServer) handleSession(sess *webtransport.Session, request w
 func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request webTransportRequest) {
 	defer func() { _ = stream.Close() }()
 
+	done, ok := w.server.acct.admit()
+	if !ok {
+		return
+	}
+	defer done()
+
 	if err := stream.SetReadDeadline(time.Now().Add(webTransportAuthTimeout)); err != nil {
 		slog.Warn("WebTransport stream failed to set authentication deadline", "err", err)
 		return
