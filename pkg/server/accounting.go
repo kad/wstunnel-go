@@ -27,6 +27,8 @@ type tracker struct {
 	ending   bool // the process is exiting: no new tunnels, open ones are cut
 	closed   bool // the server is closed: no new tunnels
 	idle     []func()
+	// logins counts the calls to the providers that have not returned.
+	logins sync.WaitGroup
 	// exit is canceled when the process is exiting, which ends what a handler
 	// is still waiting for.
 	exit   context.Context
@@ -44,6 +46,34 @@ func (t *tracker) refuse() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.closed = true
+}
+
+// login is called around every authentication, and refuses it once stop has been
+// called, so that awaitLogins sees all of them.
+func (t *tracker) login() (done func(), ok bool) {
+	if t == nil {
+		return func() {}, true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ending {
+		return nil, false
+	}
+	t.logins.Add(1)
+	return t.logins.Done, true
+}
+
+// awaitLogins waits after stop until no authentication is running, or ctx ends.
+func (t *tracker) awaitLogins(ctx context.Context) {
+	returned := make(chan struct{})
+	go func() {
+		t.logins.Wait()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-ctx.Done():
+	}
 }
 
 // exiting is canceled by stop.
