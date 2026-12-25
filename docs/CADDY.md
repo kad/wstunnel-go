@@ -275,6 +275,70 @@ wstunnel {
 }
 ```
 
+## Users and RADIUS
+
+The module authenticates clients itself, from the `users` section of the `restrict_config` file or from RADIUS. There is no subdirective for either, and no `basic_auth` directive is needed in front of `wstunnel`.
+
+For local users, the stock module is enough and the [per-user authentication](CONFIG.md#per-user-authentication) rules apply unchanged. RADIUS has to be built in:
+
+```sh
+xcaddy build \
+    --with github.com/kad/wstunnel-go/pkg/caddy \
+    --with github.com/kad/wstunnel-go/pkg/auth/radius
+```
+
+From a checkout, `make build-caddy-radius` does the same with the local sources.
+
+The Caddyfile only points at the rules file:
+
+```caddyfile
+tunnel.example.com {
+    route /v1/* {
+        wstunnel {
+            prefix v1
+            restrict_config /etc/wstunnel/rules.yaml
+        }
+    }
+}
+```
+
+`/etc/wstunnel/rules.yaml` holds the RADIUS settings and the rules:
+
+```yaml
+auth_providers: [local, radius]
+
+radius:
+  auth_server: "radius.example.com:1812"
+  acct_server: "radius.example.com:1813"   # leave out to skip accounting
+  secret: "<shared secret>"                # or secret_file: /etc/wstunnel/radius.secret
+
+restrictions:
+  - name: alice-ssh
+    match:
+      - User: "^alice$"
+    allow:
+      - !Tunnel
+        protocol: [tcp]
+        port: ["22"]
+```
+
+A client of this site logs in with its RADIUS password:
+
+```sh
+wstunnel-go client -L tcp://127.0.0.1:2222:127.0.0.1:22 \
+    --http-upgrade-path-prefix v1 \
+    --http-upgrade-credentials "Basic <base64 of alice:password>" \
+    wss://tunnel.example.com
+```
+
+`wstunnel-go basic-header alice` prints that value. Keys, Bearer tokens and the accounting attributes are described in [RADIUS authentication and accounting](CONFIG.md#radius-authentication-and-accounting).
+
+In Caddy:
+
+- A Caddy built without RADIUS refuses a rules file with a `radius:` section, and the configuration does not load.
+- On a reload, forward tunnels stay up and report their `Stop` when they close, or when Caddy exits.
+- `Calling-Station-Id` is the address that connected to Caddy. Behind another proxy or load balancer, that is the proxy.
+
 ## Loading and errors
 
 Caddy reports these errors when the configuration loads, so the site does not start:
