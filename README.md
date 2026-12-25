@@ -149,11 +149,14 @@ prepare both annotated tags locally with:
 
 ```bash
 make tag VERSION=0.0.4
-git push --atomic origin refs/tags/v0.0.4 refs/tags/pkg/caddy/v0.0.4
+git push --atomic origin HEAD refs/tags/v0.0.4 refs/tags/pkg/caddy/v0.0.4
 ```
 
 `VERSION` accepts stable v0/v1 versions, with or without the leading `v`.
-For a new release, both tags point to `HEAD`. To backfill a missing Caddy tag,
+For a new release, `make tag` first writes `VERSION` as the root module
+requirement in `pkg/caddy/go.mod` and commits it, and both tags point to that
+commit, so push the commit with the tags. A remote `xcaddy build` takes the root
+version from that file. To backfill a missing Caddy tag,
 run the same command with an existing root release version: it uses that
 release's commit, even if `HEAD` has moved on. Existing tags are never moved;
 conflicting tags cause an error. The command does not push automatically.
