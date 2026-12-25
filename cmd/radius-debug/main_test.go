@@ -1,0 +1,36 @@
+package main
+
+import (
+	"io"
+	"maps"
+	"testing"
+)
+
+func run(args ...string) (listen, secret string, users map[string]string, err error) {
+	app := newApp(func(l, s string, u map[string]string) error {
+		listen, secret, users = l, s, u
+		return nil
+	})
+	app.Writer, app.ErrWriter = io.Discard, io.Discard
+	err = app.Run(append([]string{"radius-debug"}, args...))
+	return
+}
+
+func TestFlags(t *testing.T) {
+	// A comma or a colon belongs to the password.
+	listen, secret, users, err := run("--secret", "s,1", "--user", "alice:a,b:c", "--user", "bob:pw")
+	want := map[string]string{"alice": "a,b:c", "bob": "pw"}
+	if err != nil || listen != "127.0.0.1:1812" || secret != "s,1" || !maps.Equal(users, want) {
+		t.Fatalf("listen %q, secret %q, users %v, err %v", listen, secret, users, err)
+	}
+	for _, args := range [][]string{
+		{"--user", "a:b"},                      // no secret
+		{"--secret", "s", "--user", "nocolon"}, // no password
+		{"--secret", "s", "--user", ":pw"},     // no name
+		{"--secret", "s", "stray"},             // no arguments are taken
+	} {
+		if _, _, _, err := run(args...); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
+	}
+}
