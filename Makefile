@@ -159,9 +159,12 @@ build-radius-debug: ## Build the RADIUS server for trying out logins and account
 test-radius-interop: build-caddy-radius ## Run the RADIUS end-to-end tests, Caddy included
 	WST_CADDY_BIN=$(CURDIR)/pkg/caddy/caddy go test -count=1 -v -run 'TestRadius' ./tests/tester/
 
+# A remote "xcaddy build" ignores the replace directive in pkg/caddy/go.mod and
+# takes the root module version written there, so a new release commits its own
+# version into that file first and tags that commit.
 .PHONY: tag
 tag: export VERSION := $(VERSION)
-tag: ## Prepare matching root and Caddy tags (e.g., make tag VERSION=0.0.4)
+tag: ## Set the root version in pkg/caddy, commit, and create both tags (e.g., make tag VERSION=0.0.4)
 	@set -eu; \
 	version="$${VERSION#v}"; \
 	if ! printf '%s\n' "$$version" | grep -Eq '^(0|1)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$$'; then \
@@ -173,6 +176,16 @@ tag: ## Prepare matching root and Caddy tags (e.g., make tag VERSION=0.0.4)
 	if git show-ref --verify --quiet "refs/tags/$$root"; then \
 		commit=$$(git rev-parse --verify "refs/tags/$$root^{commit}"); \
 	else \
+		if ! git show-ref --verify --quiet "refs/tags/$$caddy"; then \
+			if ! git diff --quiet HEAD -- pkg/caddy/go.mod; then \
+				echo "Error: pkg/caddy/go.mod has uncommitted changes; no tags changed" >&2; \
+				exit 1; \
+			fi; \
+			go mod edit -require="github.com/kad/wstunnel-go@$$root" pkg/caddy/go.mod; \
+			if ! git diff --quiet HEAD -- pkg/caddy/go.mod; then \
+				git commit -q -m "build(release): require wstunnel-go $$root in pkg/caddy" pkg/caddy/go.mod; \
+			fi; \
+		fi; \
 		commit=$$(git rev-parse --verify HEAD); \
 	fi; \
 	for tag in "$$root" "$$caddy"; do \
@@ -192,7 +205,7 @@ tag: ## Prepare matching root and Caddy tags (e.g., make tag VERSION=0.0.4)
 		fi; \
 	done; \
 	echo "Prepared $$root and $$caddy at $$commit"; \
-	echo "To publish: git push --atomic origin refs/tags/$$root refs/tags/$$caddy"
+	echo "To publish: git push --atomic origin HEAD refs/tags/$$root refs/tags/$$caddy"
 
 .PHONY: clean
 clean: ## Clean build artifacts
