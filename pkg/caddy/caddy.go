@@ -88,6 +88,9 @@ func (w *Wstunnel) Provision(ctx caddy.Context) error {
 		return fmt.Errorf("wstunnel: %w", err)
 	}
 	w.server = server.NewServer(w.Config)
+	if err := w.server.StartError(); err != nil {
+		return fmt.Errorf("wstunnel: %w", err)
+	}
 
 	// Merge inline restrictions into the server
 	if len(w.Restrictions) > 0 {
