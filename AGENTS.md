@@ -28,6 +28,7 @@ The `Makefile` provides convenient targets for common development tasks:
 -   `build`: Compiles the `wstunnel-go` binary and places it in the `./bin` directory.
 -   `test`: Runs all unit and integration tests with verbose output and race detection (`go test -v -race ./...`).
 -   `build-radius`, `vet-radius`, `test-radius`, `lint-radius`: The same with the `radius` build tag, which links in the RADIUS auth provider (`pkg/auth/radius`). Run them when touching auth or accounting; CI does.
+-   `build-radius-debug`: Builds `cmd/radius-debug`, a RADIUS server for trying out logins and accounting by hand. Its server code (`internal/radiusdebug`) is also what the end-to-end tests run against.
 -   `build-caddy-radius`: Builds Caddy with the module and RADIUS support.
 -   `test-radius-interop`: Builds that Caddy and runs the end-to-end tests in `tests/tester/radius_test.go`, which drive real binaries against a small RADIUS server inside the test. Without such a Caddy the standalone cases still run under `make test`.
 -   `test-interop`: Runs end-to-end interoperability tests between `wstunnel-go` and the original Rust `wstunnel` implementation, plus the tun tests in network namespaces. The Caddy cases run too when a Caddy built with the module is at `pkg/caddy/caddy` (or named by `WST_CADDY_BIN`) and are skipped otherwise.
