@@ -3,11 +3,14 @@ package radius
 import (
 	"context"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"go.yaml.in/yaml/v3"
 	lradius "layeh.com/radius"
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2866"
@@ -155,5 +158,39 @@ func TestAccountingSpacesAttemptsToAClosedPort(t *testing.T) {
 	}
 	if d := time.Since(start); d < 200*time.Millisecond {
 		t.Fatalf("three attempts took %v, want them spread over the timeout", d)
+	}
+}
+
+// The server would otherwise date a record that waited in the queue on arrival.
+func TestAccountingSendsTheTimeOfTheEvent(t *testing.T) {
+	var log acctLog
+	b := backendFor(t, acctSection(fakeServer(t, log.handle)))
+	rec := auth.Record{SessionID: "x", Start: time.Unix(1000000, 0)}
+	b.Start(rec)
+	rec.Duration = 90 * time.Second
+	b.Stop(rec)
+	got := log.wait(t, 2)
+	if start, stop := rfc2869.EventTimestamp_Get(got[0]).Unix(), rfc2869.EventTimestamp_Get(got[1]).Unix(); start != 1000000 || stop != 1000090 {
+		t.Fatalf("Event-Timestamp %d and %d, want 1000000 and 1000090", start, stop)
+	}
+}
+
+func TestAccountingCutsLongStringsBetweenCharacters(t *testing.T) {
+	var log acctLog
+	b := backendFor(t, acctSection(fakeServer(t, log.handle)))
+	b.Start(auth.Record{SessionID: "x", Destination: strings.Repeat("é", 200)})
+	got := rfc2865.CalledStationID_GetString(log.wait(t, 1)[0])
+	if want := strings.Repeat("é", 126); got != want {
+		t.Fatalf("Called-Station-Id is %d bytes, valid UTF-8: %v; want %d", len(got), utf8.ValidString(got), len(want))
+	}
+}
+
+func TestParseRefusesTooManyRetries(t *testing.T) {
+	var n yaml.Node
+	if err := yaml.Unmarshal([]byte("auth_server: h:1812\nsecret: s\nretries: 11\n"), &n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parse(n.Content[0]); err == nil || !strings.Contains(err.Error(), "retries") {
+		t.Fatalf("err = %v, want a retries error", err)
 	}
 }

@@ -81,8 +81,9 @@ func parse(n *yaml.Node) (auth.Parsed, error) {
 	}
 	cfg.timeout = timeout
 	if raw.Retries != nil {
-		if *raw.Retries < 0 {
-			return none, errors.New("retries must not be negative")
+		// Each resend shares the timeout, so more of them leave too little time.
+		if *raw.Retries < 0 || *raw.Retries > 10 {
+			return none, errors.New("retries: want 0 to 10")
 		}
 		cfg.retries = *raw.Retries
 	}
