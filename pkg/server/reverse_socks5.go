@@ -53,9 +53,10 @@ func (m *ReverseTunnelManager) HandleDynamicClient(claims *protocol.JwtTunnelCon
 	}
 
 	wait := &waitingConn{
-		acquired: make(chan struct{}),
-		done:     make(chan struct{}),
-		gone:     gone,
+		clientAddr: claims.ClientAddr,
+		acquired:   make(chan struct{}),
+		done:       make(chan struct{}),
+		gone:       gone,
 	}
 	// lazy runs under wait.connMu (see completeUpgrade), so it sets the
 	// connection fields directly.

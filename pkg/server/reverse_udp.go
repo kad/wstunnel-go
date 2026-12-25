@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kad/wstunnel-go/pkg/auth"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 	"github.com/kad/wstunnel-go/pkg/tunnel"
 )
@@ -334,6 +336,14 @@ func (m *ReverseTunnelManager) serveUDPPeer(tl *tunnelListener, p *udpPeer, time
 		}
 	}
 
+	destination := tl.boundAddr()
+	if target != nil {
+		destination = net.JoinHostPort(target.host, fmt.Sprintf("%d", target.port))
+	}
+	acct := m.acct.begin(tl.owner, wait.clientAddr, destination, p.addr.String())
+	defer acct.end(auth.CauseUserRequest)
+	visitor := acct.conn(p)
+
 	start := time.Now()
 	slog.Info("Reverse tunnel: forwarding UDP peer to client", "addr", tl.addr, "peer", p.addr.String())
 	defer func() {
@@ -347,18 +357,18 @@ func (m *ReverseTunnelManager) serveUDPPeer(tl *tunnelListener, p *udpPeer, time
 	case wait.wsConn != nil:
 		wait.wsConn.SetReadLimit(maxUDPDatagram)
 		stop, live := tunnel.WatchWst(wait.wsConn, m.pingInterval, "addr", tl.addr)
-		tunnel.PipeLive(p, wait.wsConn, live)
+		tunnel.PipeLive(visitor, wait.wsConn, live)
 		stop()
 	case wait.gorillaConn != nil:
 		wait.gorillaConn.SetReadLimit(maxUDPDatagram)
 		stop, live := tunnel.WatchGorilla(wait.gorillaConn, m.pingInterval, "addr", tl.addr)
-		tunnel.PipeGorillaLive(p, wait.gorillaConn, live)
+		tunnel.PipeGorillaLive(visitor, wait.gorillaConn, live)
 		stop()
 	default:
 		if framed, ok := wait.h2Conn.(*protocol.FramedUDPReadWriteCloser); ok {
-			tunnel.PipeUDP(p, framed)
+			tunnel.PipeUDP(visitor, framed)
 		} else {
-			tunnel.PipeBiDir(p, wait.h2Conn)
+			tunnel.PipeBiDir(visitor, wait.h2Conn)
 		}
 	}
 }
