@@ -3,11 +3,12 @@ package main
 import (
 	"io"
 	"maps"
+	"slices"
 	"testing"
 )
 
-func run(args ...string) (listen, secret string, users map[string]string, err error) {
-	app := newApp(func(l, s string, u map[string]string) error {
+func run(args ...string) (listen []string, secret string, users map[string]string, err error) {
+	app := newApp(func(l []string, s string, u map[string]string) error {
 		listen, secret, users = l, s, u
 		return nil
 	})
@@ -20,8 +21,13 @@ func TestFlags(t *testing.T) {
 	// A comma or a colon belongs to the password.
 	listen, secret, users, err := run("--secret", "s,1", "--user", "alice:a,b:c", "--user", "bob:pw")
 	want := map[string]string{"alice": "a,b:c", "bob": "pw"}
-	if err != nil || listen != "127.0.0.1:1812" || secret != "s,1" || !maps.Equal(users, want) {
+	if err != nil || !slices.Equal(listen, []string{"127.0.0.1:1812", "127.0.0.1:1813"}) || secret != "s,1" || !maps.Equal(users, want) {
 		t.Fatalf("listen %q, secret %q, users %v, err %v", listen, secret, users, err)
+	}
+	// One address for both is one socket.
+	listen, _, _, err = run("--secret", "s", "--listen", "127.0.0.1:9", "--acct-listen", "127.0.0.1:9")
+	if err != nil || !slices.Equal(listen, []string{"127.0.0.1:9"}) {
+		t.Fatalf("listen %q, err %v", listen, err)
 	}
 	for _, args := range [][]string{
 		{"--user", "a:b"},                      // no secret

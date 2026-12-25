@@ -23,7 +23,7 @@ func main() {
 	}
 }
 
-func newApp(serve func(listen, secret string, users map[string]string) error) *cli.App {
+func newApp(serve func(listen []string, secret string, users map[string]string) error) *cli.App {
 	return &cli.App{
 		Name:  "radius-debug",
 		Usage: "RADIUS server for trying out wstunnel-go logins and accounting; not for production",
@@ -31,7 +31,8 @@ func newApp(serve func(listen, secret string, users map[string]string) error) *c
 		DisableSliceFlagSeparator: true,
 		HideHelpCommand:           true,
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "listen", Value: "127.0.0.1:1812", Usage: "UDP address for both logins and accounting"},
+			&cli.StringFlag{Name: "listen", Value: "127.0.0.1:1812", Usage: "UDP address for logins"},
+			&cli.StringFlag{Name: "acct-listen", Value: "127.0.0.1:1813", Usage: "UDP address for accounting"},
 			&cli.StringFlag{Name: "secret", Usage: "shared secret", Required: true},
 			&cli.StringSliceFlag{Name: "user", Usage: "name:password that may log in; repeat for more"},
 		},
@@ -47,16 +48,28 @@ func newApp(serve func(listen, secret string, users map[string]string) error) *c
 				}
 				users[name] = password
 			}
-			return serve(c.String("listen"), c.String("secret"), users)
+			listen := []string{c.String("listen")}
+			if acct := c.String("acct-listen"); acct != listen[0] {
+				listen = append(listen, acct)
+			}
+			return serve(listen, c.String("secret"), users)
 		},
 	}
 }
 
-func serve(listen, secret string, users map[string]string) error {
-	pc, err := net.ListenPacket("udp", listen)
-	if err != nil {
-		return err
+// serve answers on every address. Both kinds of request are answered on each, so
+// pointing a client at the wrong one still shows what it sends.
+func serve(listen []string, secret string, users map[string]string) error {
+	server := &radiusdebug.Server{Secret: []byte(secret), Users: users, Out: os.Stdout}
+	failed := make(chan error, len(listen))
+	for _, addr := range listen {
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Listening on %v\n", pc.LocalAddr())
+		go func() { failed <- server.Serve(pc) }()
 	}
-	fmt.Printf("Listening on %v with %d user(s). For testing only.\n", pc.LocalAddr(), len(users))
-	return (&radiusdebug.Server{Secret: []byte(secret), Users: users, Out: os.Stdout}).Serve(pc)
+	fmt.Printf("%d user(s) may log in. For testing only.\n", len(users))
+	return <-failed
 }
