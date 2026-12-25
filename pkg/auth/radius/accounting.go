@@ -119,12 +119,18 @@ func (b *backend) send(ctx context.Context, rec acctRecord) {
 	if err == nil {
 		var packet *radius.Packet
 		if packet, err = b.accountingRequest(rec); err == nil {
-			for range acctAttempts {
+			for attempt := 1; ; attempt++ {
+				next := time.After(b.cfg.resend())
 				if err = b.exchangeAccounting(ctx, packet); err == nil {
 					return
 				}
-				if ctx.Err() != nil {
+				if attempt == acctAttempts || ctx.Err() != nil {
 					break
+				}
+				// A closed port fails at once: give the server time to come back.
+				select {
+				case <-next:
+				case <-ctx.Done():
 				}
 			}
 		}
