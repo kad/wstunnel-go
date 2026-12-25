@@ -393,6 +393,13 @@ func (s *Server) closeBackends(ctx context.Context) error {
 	}
 }
 
+// dialTarget connects a forward tunnel. An exiting process gives up on the
+// dials still pending, so that their handlers are gone before the providers are.
+func (s *Server) dialTarget(network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 10 * time.Second}
+	return d.DialContext(s.acct.exiting(), network, addr)
+}
+
 // parseJWTClaims verifies the token and returns its claims. It refuses a claim
 // that names more than one protocol: the restrictions are checked against one of
 // them and the tunnel is served as another, so such a claim could be authorized
@@ -767,7 +774,7 @@ func (s *Server) handleConnection(wsConn *wst.Conn, claims *protocol.JwtTunnelCo
 			}
 		}
 
-		conn, err := net.DialTimeout(network, targetAddr, 10*time.Second)
+		conn, err := s.dialTarget(network, targetAddr)
 		if err != nil {
 			slog.Error("Failed to connect to target", "network", network, "target", targetAddr, "err", err)
 			return
@@ -821,7 +828,7 @@ func (s *Server) handleGorillaConnection(wsConn *websocket.Conn, claims *protoco
 			}
 		}
 
-		conn, err := net.DialTimeout(network, targetAddr, 10*time.Second)
+		conn, err := s.dialTarget(network, targetAddr)
 		if err != nil {
 			slog.Error("Failed to connect to target (gorilla)", "network", network, "target", targetAddr, "err", err)
 			return
@@ -932,7 +939,7 @@ func (s *Server) handleHttp2Connection(w http.ResponseWriter, r *http.Request, c
 			}
 		}
 
-		conn, err := net.DialTimeout(network, targetAddr, 10*time.Second)
+		conn, err := s.dialTarget(network, targetAddr)
 		if err != nil {
 			slog.Error("Failed to connect to target", "network", network, "target", targetAddr, "err", err)
 			_ = rwc.Close()

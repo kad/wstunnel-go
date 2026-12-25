@@ -799,6 +799,9 @@ func (m *ReverseTunnelManager) handleIncoming(tl *tunnelListener, conn net.Conn)
 		return
 	}
 	defer done()
+	// An exit must not wait for a visitor still saying what it wants.
+	stopCut := context.AfterFunc(m.acct.exiting(), func() { _ = conn.Close() })
+	defer stopCut()
 
 	var targetHost string
 	var targetPort uint16

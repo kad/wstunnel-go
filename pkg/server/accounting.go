@@ -26,10 +26,24 @@ type tracker struct {
 	admitted int
 	ending   bool // the process is exiting: no new tunnels, open ones are cut
 	idle     []func()
+	// exit is canceled when the process is exiting, which ends what a handler
+	// is still waiting for.
+	exit   context.Context
+	cancel context.CancelFunc
 }
 
 func newTracker(sinks []auth.Accounter) *tracker {
-	return &tracker{sinks: sinks, open: map[*acctSession]struct{}{}}
+	t := &tracker{sinks: sinks, open: map[*acctSession]struct{}{}}
+	t.exit, t.cancel = context.WithCancel(context.Background())
+	return t
+}
+
+// exiting is canceled by stop.
+func (t *tracker) exiting() context.Context {
+	if t == nil {
+		return context.Background()
+	}
+	return t.exit
 }
 
 // acctSession is one reported session. A nil session, which is what there is
@@ -131,6 +145,7 @@ func (a *acctSession) end(cause auth.Cause) {
 func (t *tracker) stop() {
 	t.mu.Lock()
 	t.ending = true
+	t.cancel()
 	var cuts []func() error
 	for a := range t.open {
 		if a.cut != nil {
