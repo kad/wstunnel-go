@@ -316,6 +316,8 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn, done := w.server.account(claims, targetAddr, conn)
+		defer done()
 
 		if udpStream != nil {
 			tunnel.PipeUDP(conn, udpStream)
