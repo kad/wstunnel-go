@@ -2,6 +2,7 @@ package radius
 
 import (
 	"context"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,5 +132,28 @@ func TestAccountingNeverBlocksAndCloseIsBounded(t *testing.T) {
 	b.Start(auth.Record{SessionID: "late"}) // must not panic
 	if err := b.Close(ctx); err != nil && ctx.Err() == nil {
 		t.Errorf("second Close: %v", err)
+	}
+}
+
+// A closed port fails at once, so the attempts have to be spaced out or a
+// restarting server loses every record.
+func TestAccountingSpacesAttemptsToAClosedPort(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := conn.LocalAddr().String()
+	_ = conn.Close()
+	b := backendFor(t, acctSection(addr)) // timeout 300ms, two resends
+
+	start := time.Now()
+	b.Start(auth.Record{SessionID: "x"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 200*time.Millisecond {
+		t.Fatalf("three attempts took %v, want them spread over the timeout", d)
 	}
 }
