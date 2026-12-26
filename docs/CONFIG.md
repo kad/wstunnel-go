@@ -299,7 +299,7 @@ Notes:
 - This is a Go-only feature. The Rust `wstunnel` does not support these headers.
 - Credentials are verified on every connection. Secrets and the `Authorization` header are never logged.
 - Use TLS. Basic and Bearer credentials are sent in headers, so they must not travel over plain `http://` or `ws://` on an untrusted network.
-- Users can also come from RADIUS, see [RADIUS authentication and accounting](#radius-authentication-and-accounting).
+- Users can also come from RADIUS, see [RADIUS authentication and accounting](#radius-authentication-and-accounting), or from an LDAP directory, see [LDAP.md](LDAP.md).
 - Users are read from the `restrict_config` file only. The Caddy module's inline restrictions do not carry a `users` section yet.
 
 #### Client examples

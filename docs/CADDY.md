@@ -279,6 +279,8 @@ wstunnel {
 
 The module authenticates clients itself, from the `users` section of the `restrict_config` file or from RADIUS. There is no subdirective for either, and no `basic_auth` directive is needed in front of `wstunnel`.
 
+Users can come from an LDAP directory too: build with `make build-caddy-ldap` and put an `ldap` section in the same file, as in [LDAP.md](LDAP.md).
+
 For local users, the stock module is enough and the [per-user authentication](CONFIG.md#per-user-authentication) rules apply unchanged. RADIUS has to be built in:
 
 ```sh
