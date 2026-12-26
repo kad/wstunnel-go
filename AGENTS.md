@@ -28,6 +28,9 @@ The `Makefile` provides convenient targets for common development tasks:
 -   `build`: Compiles the `wstunnel-go` binary and places it in the `./bin` directory.
 -   `test`: Runs all unit and integration tests with verbose output and race detection (`go test -v -race ./...`).
 -   `build-radius`, `vet-radius`, `test-radius`, `lint-radius`: The same with the `radius` build tag, which links in the RADIUS auth provider (`pkg/auth/radius`). Run them when touching auth or accounting; CI does.
+-   `build-ldap`, `vet-ldap`, `test-ldap`, `lint-ldap`: The same with the `ldap` build tag, which links in the LDAP auth provider (`pkg/auth/ldap`).
+-   `build-caddy-ldap`: Builds Caddy with the module and LDAP support.
+-   `test-ldap-interop`: Builds that Caddy and runs the LDAP provider and end-to-end tests against OpenLDAP and lldap containers (`tests/ldap/run.sh`). Needs podman or docker, `xcaddy`, `openssl`, `curl` and `jq`.
 -   `build-radius-debug`: Builds `cmd/radius-debug`, a RADIUS server for trying out logins and accounting by hand. Its server code (`internal/radiusdebug`) is also what the end-to-end tests run against.
 -   `build-caddy-radius`: Builds Caddy with the module and RADIUS support.
 -   `test-radius-interop`: Builds that Caddy and runs the end-to-end tests in `tests/tester/radius_test.go`, which drive real binaries against a small RADIUS server inside the test. Without such a Caddy the standalone cases still run under `make test`.
