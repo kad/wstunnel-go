@@ -7,6 +7,9 @@ BIN_DIR ?= ./bin
 GO_BUILD_LDFLAGS ?= -ldflags="-s -w"
 # Keep in sync with .github/workflows/{ci,release}.yml so local lint matches CI.
 GOLANGCI_LINT_VERSION ?= v2.16.0
+# The vendor ID of the RADIUS attributes, see docs/RADIUS.md.
+RADIUS_VENDOR_ID ?= 16080443
+RADIUS_LDFLAGS = -s -w -X github.com/kad/wstunnel-go/internal/wstvsa.defaultVendorID=$(RADIUS_VENDOR_ID)
 
 .PHONY: all
 all: build ## Build the application (default)
@@ -26,7 +29,7 @@ test: ## Run tests
 build-radius: ## Build the binary with RADIUS support
 	@echo "Building $(APP_NAME) with RADIUS..."
 	@mkdir -p $(BIN_DIR)
-	go build -tags radius $(GO_BUILD_LDFLAGS) -o $(BIN_DIR)/$(APP_NAME) ./cmd/$(APP_NAME)
+	go build -tags radius -ldflags="$(RADIUS_LDFLAGS)" -o $(BIN_DIR)/$(APP_NAME) ./cmd/$(APP_NAME)
 
 .PHONY: vet-radius
 vet-radius: ## Run go vet with the radius build tag
@@ -139,7 +142,7 @@ build-caddy: ## Build Caddy with wstunnel-go module
 .PHONY: build-caddy-radius
 build-caddy-radius: ## Build Caddy with the wstunnel-go module and RADIUS support
 	@echo "Building Caddy with wstunnel-go module and RADIUS..."
-	cd pkg/caddy && xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR) --with github.com/kad/wstunnel-go/pkg/auth/radius
+	cd pkg/caddy && XCADDY_GO_BUILD_FLAGS="-ldflags='$(RADIUS_LDFLAGS)'" xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR) --with github.com/kad/wstunnel-go/pkg/auth/radius
 
 .PHONY: check-caddy
 check-caddy: build-caddy ## Check if Caddy module is correctly registered
@@ -153,7 +156,12 @@ test-caddy-interop: build build-caddy ## Run the tun namespace tests against a r
 .PHONY: build-radius-debug
 build-radius-debug: ## Build the RADIUS server for trying out logins and accounting
 	@mkdir -p $(BIN_DIR)
-	go build $(GO_BUILD_LDFLAGS) -o $(BIN_DIR)/radius-debug ./cmd/radius-debug
+	go build -ldflags="$(RADIUS_LDFLAGS)" -o $(BIN_DIR)/radius-debug ./cmd/radius-debug
+
+.PHONY: radius-dictionary
+radius-dictionary: ## Write the FreeRADIUS dictionary for RADIUS_VENDOR_ID
+	@mkdir -p $(BIN_DIR)
+	sed 's/@VENDOR_ID@/$(RADIUS_VENDOR_ID)/' docs/radius/dictionary.wstunnel.in > $(BIN_DIR)/dictionary.wstunnel
 
 .PHONY: test-radius-interop
 test-radius-interop: build-caddy-radius ## Run the RADIUS end-to-end tests, Caddy included

@@ -1,0 +1,11 @@
+# wstunnel-go vendor attributes. The vendor ID must match the server's: see
+# docs/RADIUS.md.
+VENDOR          Wstunnel        @VENDOR_ID@
+
+BEGIN-VENDOR    Wstunnel
+ATTRIBUTE       WST-Allow               1       string
+ATTRIBUTE       WST-Deny                2       string
+# Reserved: the server does not act on these yet.
+ATTRIBUTE       WST-Tunnel-Local        3       string
+ATTRIBUTE       WST-Tunnel-Remote       4       string
+END-VENDOR      Wstunnel
