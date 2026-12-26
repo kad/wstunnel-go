@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kad/wstunnel-go/internal/tunnelspec"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 )
 
@@ -137,7 +138,7 @@ func (r *grantRule) parseHost(host string) error {
 	}
 	name, wildcard := strings.CutPrefix(host, "*.")
 	name = hostName(name)
-	if !isHostName(name) {
+	if !tunnelspec.IsHostName(name) {
 		return fmt.Errorf("%q is not a host name", host)
 	}
 	if wildcard {
@@ -146,25 +147,6 @@ func (r *grantRule) parseHost(host string) error {
 		r.name = name
 	}
 	return nil
-}
-
-// isHostName refuses what may be a mistyped address, such as 10.0.0 or
-// 10.0.0.0-8: as a name it would match nothing, and a deny would deny nothing.
-func isHostName(name string) bool {
-	labels := strings.Split(name, ".")
-	if slices.Contains(labels, "") || strings.Trim(labels[len(labels)-1], "0123456789") == "" {
-		return false
-	}
-	letter := false
-	for _, c := range name {
-		switch {
-		case c >= 'a' && c <= 'z' || c == '_':
-			letter = true
-		case (c < '0' || c > '9') && c != '-' && c != '.':
-			return false
-		}
-	}
-	return letter
 }
 
 func (r *grantRule) parsePorts(list string) error {
