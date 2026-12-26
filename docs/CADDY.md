@@ -331,7 +331,7 @@ wstunnel-go client -L tcp://127.0.0.1:2222:127.0.0.1:22 \
     wss://tunnel.example.com
 ```
 
-`wstunnel-go basic-header alice` prints that value. To try this without a RADIUS server, use [`radius-debug`](CONFIG.md#trying-it-without-a-radius-server). Keys, Bearer tokens and the accounting attributes are described in [RADIUS authentication and accounting](CONFIG.md#radius-authentication-and-accounting). What RADIUS may allow or deny each user is in [RADIUS.md](RADIUS.md).
+`wstunnel-go basic-header alice` prints that value. To try this without a RADIUS server, use [`radius-debug`](CONFIG.md#trying-it-without-a-radius-server). Keys, Bearer tokens and the accounting attributes are described in [RADIUS authentication and accounting](CONFIG.md#radius-authentication-and-accounting). What RADIUS may allow or deny each user, and the tunnels it may add for a client with `--accept-server-tunnels`, are in [RADIUS.md](RADIUS.md). The module answers the client's request for those tunnels, so a `route` in front of `wstunnel` must let a `GET` on the prefix through.
 
 In Caddy:
 

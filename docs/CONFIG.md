@@ -114,6 +114,7 @@ client:
 - `dns_resolver_prefer_ipv4`: currently a no-op; reserved for preferring IPv4 answers when both families are available.
 - `local_to_remote`: list of forward tunnels started locally.
 - `remote_to_local`: list of reverse tunnels exposed on the server and forwarded back to the client.
+- `accept_server_tunnels` (`--accept-server-tunnels`): also open the tunnels the server adds to this login. Off by default, and with it `-L` and `-R` are optional. The server then decides what listens on this machine and what it reaches; see [server tunnels](RADIUS.md#server-tunnels).
 
 ### Client tunnel examples
 
@@ -387,7 +388,7 @@ Point the `radius:` section at it (`auth_server: "127.0.0.1:1812"`, `acct_server
 
 #### Per-user rules
 
-RADIUS can also say what each user may do, with `WST-Allow` and `WST-Deny` attributes. A user with a `WST-Allow` is not judged by the `restrictions` below. See [RADIUS.md](RADIUS.md), which includes the FreeRADIUS dictionary and setup.
+RADIUS can also say what each user may do, with `WST-Allow` and `WST-Deny` attributes. A user with a `WST-Allow` is not judged by the `restrictions` below. `WST-Tunnel-Local` and `WST-Tunnel-Remote` add tunnels that a client with `--accept-server-tunnels` opens. See [RADIUS.md](RADIUS.md), which includes the FreeRADIUS dictionary and setup.
 
 #### Accounting
 

@@ -246,7 +246,7 @@ wstunnel-go server --tls-certificate cert.pem --tls-private-key key.pem --tls-cl
 
 `wstunnel-go` can be configured via command-line flags, environment variables, or a YAML configuration file.
 
-For a comprehensive YAML guide with annotated client/server examples and option descriptions, see [`docs/CONFIG.md`](docs/CONFIG.md). Per-user rules from RADIUS, with the FreeRADIUS dictionary, are in [`docs/RADIUS.md`](docs/RADIUS.md).
+For a comprehensive YAML guide with annotated client/server examples and option descriptions, see [`docs/CONFIG.md`](docs/CONFIG.md). Per-user rules and server-provided tunnels from RADIUS, with the FreeRADIUS dictionary, are in [`docs/RADIUS.md`](docs/RADIUS.md).
 
 ### CLI Flags
 
@@ -259,6 +259,7 @@ For a comprehensive YAML guide with annotated client/server examples and option 
 #### Client Flags
 -   `-L, --local-to-remote`: Define a local-to-remote tunnel.
 -   `-R, --remote-to-local`: Define a remote-to-local (reverse) tunnel.
+-   `--accept-server-tunnels`: Also open the tunnels the server adds to this login (see [server tunnels](docs/RADIUS.md#server-tunnels)).
 -   `--http-upgrade-path-prefix`: HTTP upgrade path prefix (default: "v1").
 -   `--jwt-secret`: Shared secret used to sign tunnel JWTs.
 -   `--http-upgrade-credentials`: Raw `Authorization` header value for the upgrade request (for Basic auth, pass the full `Basic ...` value).
