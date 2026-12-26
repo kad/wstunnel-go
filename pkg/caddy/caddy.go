@@ -16,6 +16,7 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"github.com/kad/wstunnel-go/pkg/protocol"
 	"github.com/kad/wstunnel-go/pkg/server"
 	"go.uber.org/zap"
 )
@@ -171,7 +172,10 @@ func (w *Wstunnel) ServeHTTP(rw http.ResponseWriter, r *http.Request, next caddy
 	isWebsocket := strings.ToLower(r.Header.Get("Upgrade")) == "websocket"
 	isH2Tunnel := r.ProtoAtLeast(2, 0) && r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/json"
 
-	if !isWebsocket && !isH2Tunnel {
+	// The client's request for the tunnels its login adds.
+	isTunnelList := r.Method == http.MethodGet && r.Header.Get(protocol.TunnelListHeader) != ""
+
+	if !isWebsocket && !isH2Tunnel && !isTunnelList {
 		return next.ServeHTTP(rw, r)
 	}
 

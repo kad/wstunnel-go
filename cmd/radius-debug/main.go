@@ -38,6 +38,8 @@ func newApp(serve func(listen []string, server *radiusdebug.Server) error) *cli.
 			&cli.StringSliceFlag{Name: "user", Usage: "name:password that may log in; repeat for more"},
 			&cli.StringSliceFlag{Name: "allow", Usage: `name=rule sent as WST-Allow, e.g. "alice=tunnel tcp *:22"; repeat for more`},
 			&cli.StringSliceFlag{Name: "deny", Usage: "name=rule sent as WST-Deny; repeat for more"},
+			&cli.StringSliceFlag{Name: "tunnel-local", Usage: `name=spec sent as WST-Tunnel-Local, e.g. "alice=socks5://1080"; repeat for more`},
+			&cli.StringSliceFlag{Name: "tunnel-remote", Usage: "name=spec sent as WST-Tunnel-Remote; repeat for more"},
 			&cli.UintFlag{Name: "vendor-id", Usage: "vendor ID of those attributes (default: the built-in one)"},
 		},
 		Action: func(c *cli.Context) error {
@@ -59,8 +61,11 @@ func newApp(serve func(listen []string, server *radiusdebug.Server) error) *cli.
 			server := &radiusdebug.Server{
 				Secret: []byte(c.String("secret")), Users: users, Out: os.Stdout, VendorID: uint32(vendor),
 				Allow: map[string][]string{}, Deny: map[string][]string{},
+				Local: map[string][]string{}, Remote: map[string][]string{},
 			}
-			for flag, into := range map[string]map[string][]string{"allow": server.Allow, "deny": server.Deny} {
+			for flag, into := range map[string]map[string][]string{
+				"allow": server.Allow, "deny": server.Deny, "tunnel-local": server.Local, "tunnel-remote": server.Remote,
+			} {
 				for _, v := range c.StringSlice(flag) {
 					name, rule, ok := strings.Cut(v, "=")
 					if !ok || rule == "" || users[name] == "" {

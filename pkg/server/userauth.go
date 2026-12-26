@@ -218,7 +218,7 @@ func (r *RestrictionsRules) askProviders(ctx context.Context, req auth.Request) 
 		rules, err := p.Authenticate(ctx, req)
 		switch {
 		case err == nil:
-			g, err := parseGrant(rules.Allow, rules.Deny)
+			g, err := parseGrant(rules)
 			if err != nil {
 				slog.Warn("Login refused: unreadable rule", "user", req.User, "err", err)
 				return "", nil, ErrAuthFailed

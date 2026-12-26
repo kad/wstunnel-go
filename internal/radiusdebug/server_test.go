@@ -137,6 +137,7 @@ func TestAcceptCarriesTheUsersRules(t *testing.T) {
 	t.Cleanup(func() { _ = pc.Close() })
 	s := &Server{Secret: []byte("right"), Users: map[string]string{"alice": "pw", "bob": "pw"}, Out: &buffer{},
 		Allow: map[string][]string{"alice": {"tunnel tcp *:22"}}, Deny: map[string][]string{"alice": {"tunnel tcp *:23"}},
+		Local: map[string][]string{"alice": {"socks5://1080"}}, Remote: map[string][]string{"alice": {"tcp://1:h:2"}},
 		VendorID: 42}
 	go func() { _ = s.Serve(pc) }()
 	rules := func(user string) (out []string) {
@@ -156,7 +157,7 @@ func TestAcceptCarriesTheUsersRules(t *testing.T) {
 		}
 		return out
 	}
-	if got := rules("alice"); !slices.Equal(got, []string{"1 tunnel tcp *:22", "2 tunnel tcp *:23"}) {
+	if got := rules("alice"); !slices.Equal(got, []string{"1 tunnel tcp *:22", "2 tunnel tcp *:23", "3 socks5://1080", "4 tcp://1:h:2"}) {
 		t.Errorf("alice = %q", got)
 	}
 	if got := rules("bob"); got != nil {

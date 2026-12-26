@@ -3,14 +3,16 @@ package server
 import (
 	"net/netip"
 	"regexp"
+	"slices"
 	"testing"
 
+	"github.com/kad/wstunnel-go/pkg/auth"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 )
 
 func mustGrant(t *testing.T, allow, deny []string) *grant {
 	t.Helper()
-	g, err := parseGrant(allow, deny)
+	g, err := parseGrant(auth.Grant{Allow: allow, Deny: deny})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,14 +44,14 @@ func TestParseGrantRefusesWhatItCannotRead(t *testing.T) {
 		"tunnel tcp 10.0.0:22", "tunnel tcp 010.0.0.1:22", "tunnel tcp 256.0.0.1:22", "tunnel tcp 127.1:22",
 		"tunnel tcp 10.0.0.0-8:22", "tunnel tcp *.10:22", "tunnel tcp ..:22", "tunnel tcp a..b:22", "tunnel tcp .corp:22",
 	} {
-		if _, err := parseGrant([]string{rule}, nil); err == nil {
+		if _, err := parseGrant(auth.Grant{Allow: []string{rule}}); err == nil {
 			t.Errorf("allow %q was accepted", rule)
 		}
-		if _, err := parseGrant(nil, []string{rule}); err == nil {
+		if _, err := parseGrant(auth.Grant{Deny: []string{rule}}); err == nil {
 			t.Errorf("deny %q was accepted", rule)
 		}
 	}
-	if g, err := parseGrant(nil, nil); g != nil || err != nil {
+	if g, err := parseGrant(auth.Grant{}); g != nil || err != nil {
 		t.Errorf("no rules: %v, %v", g, err)
 	}
 }
@@ -194,5 +196,83 @@ func TestUnixPrefixKeepsItsLastPart(t *testing.T) {
 		if allowed, _ := mustGrant(t, []string{"reverse unix " + tc.rule}, nil).allows(unixReverse(tc.path)); allowed != tc.allowed {
 			t.Errorf("%s on %s = %v", tc.rule, tc.path, allowed)
 		}
+	}
+}
+
+func TestProvisionedTunnel(t *testing.T) {
+	s := NewServer(Config{})
+	s.rules = hardeningRules(t) // no restriction allows anything
+	claim := func(p protocol.LocalProtocol, host string, port uint16) *protocol.JwtTunnelConfig {
+		return &protocol.JwtTunnelConfig{Remote: host, Port: port, Protocol: p}
+	}
+	tcp := protocol.LocalProtocol{Tcp: &protocol.TcpProtocol{}}
+	udp := protocol.LocalProtocol{Udp: &protocol.UdpProtocol{}}
+	rtcp := protocol.LocalProtocol{ReverseTcp: &struct{}{}}
+	rsocks := protocol.LocalProtocol{ReverseSocks5: &protocol.ReverseSocks5Protocol{}}
+
+	for _, tc := range []struct {
+		local, remote string
+		claim         *protocol.JwtTunnelConfig
+		want          bool
+	}{
+		{local: "tcp://1:db.corp:5432", claim: claim(tcp, "db.corp", 5432), want: true},
+		{local: "tcp://1:db.corp:5432", claim: claim(tcp, "DB.corp.", 5432), want: true},
+		{local: "tcp://1:db.corp:5432", claim: claim(udp, "db.corp", 5432)},
+		{local: "tcp://1:db.corp:5432", claim: claim(tcp, "db.corp", 5433)},
+		{local: "tcp://1:db.corp:5432", claim: claim(tcp, "x.db.corp", 5432)},
+		{local: "tcp://1:db.corp:5432", claim: claim(tcp, "10.0.0.5", 5432)},
+		{local: "udp://1:db.corp:53", claim: claim(udp, "db.corp", 53), want: true},
+		{local: "tcp://1:10.0.0.5:22", claim: claim(tcp, "10.0.0.5", 22), want: true},
+		{local: "tcp://1:10.0.0.5:22", claim: claim(tcp, "10.0.0.6", 22)},
+		{local: "tcp://1:[fd00::1]:22", claim: claim(tcp, "fd00:0::1", 22), want: true},
+		{local: "tcp://1:[fe80::1]:22", claim: claim(tcp, "fe80::1%eth1", 22)},
+		{remote: "tcp://0.0.0.0:2222:localhost:22", claim: claim(rtcp, "0.0.0.0", 2222), want: true},
+		{remote: "tcp://0.0.0.0:2222:localhost:22", claim: claim(rtcp, "127.0.0.1", 2222)},
+		{remote: "tcp://0.0.0.0:2222:localhost:22", claim: claim(rtcp, "0.0.0.0", 0)},
+		{remote: "tcp://0.0.0.0:2222:localhost:22", claim: claim(tcp, "localhost", 22)},
+		{remote: "socks5://[::1]:1080", claim: claim(rsocks, "::1", 1080), want: true},
+		{remote: "socks5://[::1]:1080", claim: claim(rtcp, "::1", 1080)},
+		{local: "socks5://1080", claim: claim(tcp, "127.0.0.1", 1080)},
+		{local: "http://1080", claim: claim(tcp, "127.0.0.1", 1080)},
+	} {
+		check := func(allow, deny []string, want bool) {
+			t.Helper()
+			a := auth.Grant{Allow: allow, Deny: deny}
+			if tc.local != "" {
+				a.Local = []string{tc.local}
+			} else {
+				a.Remote = []string{tc.remote}
+			}
+			g, err := parseGrant(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := *tc.claim
+			if _, got := s.admitRules(&c, g, "/v1", "", "", "alice"); got != want {
+				t.Errorf("local %q remote %q allow %q deny %q: %s:%d = %v", tc.local, tc.remote, allow, deny, c.Remote, c.Port, got)
+			}
+		}
+		check(nil, nil, tc.want)
+		check([]string{"tunnel tcp other.example:1"}, nil, tc.want)
+		if tc.want {
+			reverse, proto := claimProtocol(tc.claim.Protocol)
+			direction := "tunnel"
+			if reverse {
+				direction = "reverse"
+			}
+			check(nil, []string{direction + " " + proto + " *:*"}, false)
+		}
+	}
+}
+
+func TestParseGrantTunnels(t *testing.T) {
+	for _, a := range []auth.Grant{{Local: []string{"tcp://nope"}}, {Remote: []string{"unix:///run/s"}}} {
+		if _, err := parseGrant(a); err == nil {
+			t.Errorf("%+v: accepted", a)
+		}
+	}
+	g, err := parseGrant(auth.Grant{Local: []string{"socks5://2", "socks5://1", "socks5://2"}, Remote: []string{"socks5://3"}})
+	if err != nil || !slices.Equal(g.local, []string{"socks5://2", "socks5://1"}) || !slices.Equal(g.remote, []string{"socks5://3"}) {
+		t.Fatalf("%+v, %v", g, err)
 	}
 }

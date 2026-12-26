@@ -29,7 +29,11 @@ type Request struct{ User, Secret, ClientAddr string }
 
 // Grant holds a login to rules of its own, as written in the provider; the
 // server reads them. See docs/RADIUS.md. The zero value changes nothing.
-type Grant struct{ Allow, Deny []string }
+type Grant struct {
+	Allow, Deny []string
+	// Local and Remote are tunnels added to the login, as -L and -R take them.
+	Local, Remote []string
+}
 
 // Provider checks logins. With an error the Grant is empty.
 type Provider interface {

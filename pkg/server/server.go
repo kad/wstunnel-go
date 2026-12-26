@@ -428,19 +428,26 @@ func (s *Server) login(ctx context.Context, header, path, clientAddr string) (st
 }
 
 // admitRules judges a requested tunnel by the login's own rules, and by the
-// restrictions file where those leave it to the file. The restriction is nil
-// unless the file judged.
+// restrictions file where those leave it to the file, or lets a server tunnel
+// through. The restriction is nil unless the file admitted it.
 func (s *Server) admitRules(claims *protocol.JwtTunnelConfig, g *grant, path, auth, commonName, user string) (*RestrictionConfig, bool) {
 	if g != nil {
 		claims.Access = g
 	}
-	if allowed, decides := g.allows(claims); decides {
-		return nil, allowed
-	}
-	if s.rules == nil {
+	allowed, decides := g.allows(claims)
+	if decides && allowed {
 		return nil, true
 	}
-	return s.rules.ValidateMatchUser(claims, path, auth, commonName, user)
+	if !decides {
+		if s.rules == nil {
+			return nil, true
+		}
+		if rule, ok := s.rules.ValidateMatchUser(claims, path, auth, commonName, user); ok {
+			return rule, true
+		}
+	}
+	// A server tunnel is permitted on top of both.
+	return nil, g.provisions(claims)
 }
 
 // dialTarget connects a forward tunnel. An exiting process gives up on the
@@ -663,7 +670,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("Authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
 		}
-		writeAuthError(w, err)
+		writeLoginError(w, r, err)
+		return
+	}
+	if isTunnelListRequest(r) {
+		serveTunnelList(w, r, user, held)
 		return
 	}
 
