@@ -78,7 +78,7 @@ func TestServerAuthenticatesThroughProvider(t *testing.T) {
 	wt := NewWebTransportServer(s)
 	cr := httptest.NewRequest(http.MethodConnect, "/v1/events", nil)
 	cr.Header.Set("Authorization", basicHeader("remote:pw"))
-	if user, ok := wt.authenticate(httptest.NewRecorder(), cr); !ok || user != "remote" || p.seen[1].ClientAddr != cr.RemoteAddr {
+	if user, _, ok := wt.authenticate(httptest.NewRecorder(), cr); !ok || user != "remote" || p.seen[1].ClientAddr != cr.RemoteAddr {
 		t.Fatalf("WebTransport: %q %v %+v", user, ok, p.seen)
 	}
 }

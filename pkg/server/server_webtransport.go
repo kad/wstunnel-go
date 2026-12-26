@@ -47,6 +47,7 @@ type webTransportRequest struct {
 	auth       string
 	commonName string
 	user       string
+	held       *grant // the login's own rules
 	clientAddr string
 }
 
@@ -54,16 +55,16 @@ const webTransportAuthTimeout = 10 * time.Second
 
 // authenticate checks the request's credentials against the users section. On
 // failure it writes the 401 response itself and returns false.
-func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Request) (string, bool) {
-	user, err := w.server.authenticate(r)
+func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Request) (string, *grant, bool) {
+	user, held, err := w.server.authenticate(r)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("WebTransport authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
 		}
 		writeAuthError(rw, err)
-		return "", false
+		return "", nil, false
 	}
-	return user, true
+	return user, held, true
 }
 
 // webTransportCloseWait bounds how long Close waits for Serve to return.
@@ -149,7 +150,7 @@ func (w *WebTransportServer) Start(bindAddr string, tlsConfig *tls.Config) error
 		defer done()
 
 		// Authenticate before Upgrade, so a rejected client gets no session.
-		user, ok := w.authenticate(rw, r)
+		user, held, ok := w.authenticate(rw, r)
 		if !ok {
 			return
 		}
@@ -157,6 +158,7 @@ func (w *WebTransportServer) Start(bindAddr string, tlsConfig *tls.Config) error
 			path: r.URL.Path,
 			auth: r.Header.Get("Authorization"),
 			user: user,
+			held: held,
 
 			clientAddr: r.RemoteAddr,
 		}
@@ -267,20 +269,26 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 	}
 	normalizeTunClaims(claims)
 	claims.Owner, claims.ClientAddr = request.user, request.clientAddr
+	// A session carries many tunnels over one login. A provider's user logs in
+	// again for each, so that a change there applies from the next tunnel.
+	if w.server.rules != nil && w.server.rules.external(request.user) {
+		_, held, err := w.server.login(stream.Context(), request.auth, request.path, request.clientAddr)
+		if err != nil {
+			slog.Warn("WebTransport stream authentication failed", "err", err, "user", request.user, "client", request.clientAddr)
+			return
+		}
+		request.held = held
+	}
 	slog.Info("Accepted WebTransport tunnel", "id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port)
 	defer logTunnelClosed(claims, "webtransport", time.Now())
 
 	destAddr := claims.Remote
 	destPort := claims.Port
 
-	var rule *RestrictionConfig
-	if w.server.rules != nil {
-		var allowed bool
-		rule, allowed = w.server.rules.ValidateMatchUser(claims, request.path, request.auth, request.commonName, request.user)
-		if !allowed {
-			slog.Warn("WebTransport access restricted", "dest", destAddr, "port", destPort)
-			return
-		}
+	rule, allowed := w.server.admitRules(claims, request.held, request.path, request.auth, request.commonName, request.user)
+	if !allowed {
+		slog.Warn("WebTransport access restricted", "dest", destAddr, "port", destPort)
+		return
 	}
 	if request.user != "" {
 		slog.Info("User admitted", "user", request.user, "tunnel_id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port)
@@ -325,7 +333,7 @@ func (w *WebTransportServer) handleStream(stream *webtransport.Stream, request w
 			}
 		}
 
-		conn, err := w.server.dialTarget(network, targetAddr)
+		conn, err := w.server.dialTarget(network, targetAddr, claims.Access)
 		if err != nil {
 			slog.Error("Failed to connect to target (WebTransport)", "network", network, "target", targetAddr, "err", err)
 			return

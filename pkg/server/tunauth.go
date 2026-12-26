@@ -147,9 +147,10 @@ func ParseTunAllow(entries []string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// authorizeTunFlow applies the server-wide tun_allow list, if any, and then
-// the restriction rule that admitted the session.
-func (s *Server) authorizeTunFlow(rule *RestrictionConfig, f tun.Flow) bool {
+// authorizeTunFlow applies the server-wide tun_allow list, if any, then the
+// login's own rules, and where those leave the flow open, the restriction rule
+// that admitted the session.
+func (s *Server) authorizeTunFlow(access protocol.Access, rule *RestrictionConfig, f tun.Flow) bool {
 	if s.tunAllowSet {
 		ip := f.Dst.Addr().WithZone("").Unmap()
 		allowed := false
@@ -161,6 +162,11 @@ func (s *Server) authorizeTunFlow(rule *RestrictionConfig, f tun.Flow) bool {
 		}
 		if !allowed {
 			return false
+		}
+	}
+	if access != nil {
+		if allowed, decides := access.TunFlow(f.Network, f.Dst); decides {
+			return allowed
 		}
 	}
 	return tunFlowAllowed(rule, f)

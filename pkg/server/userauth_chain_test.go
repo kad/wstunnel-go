@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/kad/wstunnel-go/pkg/auth"
@@ -11,13 +12,17 @@ import (
 
 // recordingProvider answers every request with err and keeps what it was asked.
 type recordingProvider struct {
-	err  error
-	seen []auth.Request
+	grant auth.Grant
+	err   error
+	mu    sync.Mutex // logins arrive together
+	seen  []auth.Request
 }
 
-func (p *recordingProvider) Authenticate(_ context.Context, req auth.Request) error {
+func (p *recordingProvider) Authenticate(_ context.Context, req auth.Request) (auth.Grant, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.seen = append(p.seen, req)
-	return p.err
+	return p.grant, p.err
 }
 
 // chainRules has the local users "fkzl" (password "pw", token "tok") and "nokey"
@@ -129,5 +134,23 @@ func TestChainWithoutStartedProviderFailsClosed(t *testing.T) {
 	r.backends = nil
 	if _, err := r.Authenticate(context.Background(), chainBasic("remote", "s"), "/"); err == nil {
 		t.Fatal("a listed provider that never started admitted a request")
+	}
+}
+
+func TestChainReturnsTheProvidersRules(t *testing.T) {
+	p := &recordingProvider{grant: auth.Grant{Allow: []string{"tunnel tcp *:22"}}}
+	r := chainRules(t, p)
+	user, g, err := r.authenticateGrant(context.Background(), chainBasic("remote", "s"), "/", "")
+	if err != nil || user != "remote" || g == nil || len(g.allow) != 1 {
+		t.Fatalf("user %q, grant %+v, err %v", user, g, err)
+	}
+	// A local user has none.
+	if _, g, err := r.authenticateGrant(context.Background(), chainBasic("fkzl", "pw"), "/", ""); err != nil || g != nil {
+		t.Errorf("local user: grant %+v, err %v", g, err)
+	}
+	// A rule that cannot be read refuses the login, whatever else came with it.
+	p.grant = auth.Grant{Allow: []string{"tunnel tcp *:22", "bogus"}}
+	if _, g, err := r.authenticateGrant(context.Background(), chainBasic("remote", "s"), "/", ""); !errors.Is(err, ErrAuthFailed) || g != nil {
+		t.Errorf("unreadable rule: grant %+v, err %v", g, err)
 	}
 }

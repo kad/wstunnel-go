@@ -1,13 +1,17 @@
 package radius
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
+	"encoding/binary"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,8 +59,11 @@ func validMAC(packet *lradius.Packet) bool {
 }
 
 // reply answers with code, adding a Message-Authenticator unless mac says not to.
-func reply(w lradius.ResponseWriter, r *lradius.Request, code lradius.Code, mac string) {
+func reply(w lradius.ResponseWriter, r *lradius.Request, code lradius.Code, mac string, vsas ...[]byte) {
 	resp := r.Response(code)
+	for _, v := range vsas {
+		resp.Add(rfc2865.VendorSpecific_Type, v)
+	}
 	if mac != "none" {
 		_ = rfc2869.MessageAuthenticator_Set(resp, make([]byte, 16))
 		b, _ := resp.MarshalBinary() // carries the request authenticator
@@ -123,7 +130,8 @@ func TestAccessRequest(t *testing.T) {
 	})
 	b := backendFor(t, authSection(addr))
 	check := func(password string) error {
-		return b.Authenticate(context.Background(), auth.Request{User: "alice", Secret: password, ClientAddr: "10.1.2.3:4"})
+		_, err := b.Authenticate(context.Background(), auth.Request{User: "alice", Secret: password, ClientAddr: "10.1.2.3:4"})
+		return err
 	}
 
 	if err := check("good"); err != nil {
@@ -150,7 +158,7 @@ func TestAccessRequest(t *testing.T) {
 func TestSilentServerIsUnavailable(t *testing.T) {
 	addr := fakeServer(t, func(lradius.ResponseWriter, *lradius.Request) {})
 	start := time.Now()
-	err := backendFor(t, authSection(addr)).Authenticate(context.Background(), auth.Request{User: "a", Secret: "s"})
+	_, err := backendFor(t, authSection(addr)).Authenticate(context.Background(), auth.Request{User: "a", Secret: "s"})
 	if !errors.Is(err, auth.ErrUnavailable) || time.Since(start) > 2*time.Second {
 		t.Fatalf("err = %v after %v", err, time.Since(start))
 	}
@@ -167,7 +175,7 @@ func TestOversizedCredentialsAreNotSent(t *testing.T) {
 		{User: "a", Secret: strings.Repeat("x", 129)},
 		{User: strings.Repeat("u", 254), Secret: "s"},
 	} {
-		if err := b.Authenticate(context.Background(), req); !errors.Is(err, auth.ErrRejected) {
+		if _, err := b.Authenticate(context.Background(), req); !errors.Is(err, auth.ErrRejected) {
 			t.Errorf("err = %v, want ErrRejected", err)
 		}
 	}
@@ -196,6 +204,9 @@ func TestParseConfig(t *testing.T) {
 		"zero timeout":  "auth_server: h:1\nsecret: a\ntimeout: 0s\n",
 		"minus retries": "auth_server: h:1\nsecret: a\nretries: -1\n",
 		"empty section": "{}\n",
+		"vendor 0":      "auth_server: h:1\nsecret: a\nvendor_id: 0\n",
+		"vendor 2^24":   "auth_server: h:1\nsecret: a\nvendor_id: 16777216\n",
+		"vendor name":   "auth_server: h:1\nsecret: a\nvendor_id: abc\n",
 	} {
 		var n yaml.Node
 		if err := yaml.Unmarshal([]byte(section), &n); err != nil {
@@ -207,5 +218,94 @@ func TestParseConfig(t *testing.T) {
 	}
 	if _, ok := auth.Lookup("radius"); !ok {
 		t.Error("radius is not registered")
+	}
+}
+
+// vsa builds a Vendor-Specific value from raw sub-attribute bytes.
+func vsa(vendor uint32, subs ...[]byte) []byte {
+	out := binary.BigEndian.AppendUint32(nil, vendor)
+	for _, s := range subs {
+		out = append(out, s...)
+	}
+	return out
+}
+
+func sub(typ byte, value string) []byte {
+	return append([]byte{typ, byte(2 + len(value))}, value...)
+}
+
+func TestAccessAcceptRules(t *testing.T) {
+	const ours = 16080443
+	replies := map[string][][]byte{
+		"rules": {
+			vsa(ours, sub(1, "first")),
+			vsa(9, sub(1, "another vendor")),
+			vsa(ours, sub(2, "no"), sub(1, "second")), // packed into one attribute
+			vsa(ours, sub(3, "tunnel"), sub(4, "tunnel")),
+		},
+		"none":      nil,
+		"other":     {vsa(9, sub(1, "x"))},
+		"reserved":  {vsa(ours, sub(1, "a"), sub(5, "x"))},
+		"unknown":   {vsa(ours, sub(9, "x"))},
+		"truncated": {vsa(ours, []byte{1, 40, 'x'})},
+		"short":     {vsa(ours, []byte{1})},
+		"empty":     {vsa(ours)},
+	}
+	addr := fakeServer(t, func(w lradius.ResponseWriter, r *lradius.Request) {
+		reply(w, r, lradius.CodeAccessAccept, "", replies[rfc2865.UserPassword_GetString(r.Packet)]...)
+	})
+	login := func(section, password string) (auth.Grant, error) {
+		return backendFor(t, section).Authenticate(context.Background(), auth.Request{User: "alice", Secret: password})
+	}
+
+	got, err := login(authSection(addr), "rules")
+	if err != nil || !slices.Equal(got.Allow, []string{"first", "second"}) || !slices.Equal(got.Deny, []string{"no"}) {
+		t.Fatalf("rules = %+v, %v", got, err)
+	}
+	for _, password := range []string{"none", "other"} {
+		if got, err := login(authSection(addr), password); err != nil || len(got.Allow)+len(got.Deny) != 0 {
+			t.Errorf("%s = %+v, %v; want no rules", password, got, err)
+		}
+	}
+	for _, password := range []string{"reserved", "unknown", "truncated", "short", "empty"} {
+		if got, err := login(authSection(addr), password); !errors.Is(err, auth.ErrRejected) || len(got.Allow) != 0 {
+			t.Errorf("%s = %+v, %v; want a refusal", password, got, err)
+		}
+	}
+	if got, err := login(authSection(addr)+"vendor_id: 9\n", "rules"); err != nil || !slices.Equal(got.Allow, []string{"another vendor"}) {
+		t.Errorf("vendor 9 = %+v, %v", got, err)
+	}
+}
+
+// The log says what judges a login, and names another vendor's ID when nothing
+// of ours came: the sign of IDs that differ.
+func TestAccessAcceptLogsWhoJudges(t *testing.T) {
+	const ours = 16080443
+	replies := map[string][][]byte{
+		"allow": {vsa(ours, sub(1, "a"), sub(2, "d"))},
+		"deny":  {vsa(ours, sub(2, "d"))},
+		"other": {vsa(9, sub(1, "x"))},
+	}
+	addr := fakeServer(t, func(w lradius.ResponseWriter, r *lradius.Request) {
+		reply(w, r, lradius.CodeAccessAccept, "", replies[rfc2865.UserPassword_GetString(r.Packet)]...)
+	})
+	b := backendFor(t, authSection(addr))
+	var out bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	defer slog.SetDefault(previous)
+
+	for password, want := range map[string]string{
+		"allow": "rules=radius allow=1 deny=1",
+		"deny":  "rules=file+deny allow=0 deny=1",
+		"other": "rules=file allow=0 deny=0 vendor_ids=[9]",
+	} {
+		out.Reset()
+		if _, err := b.Authenticate(context.Background(), auth.Request{User: "alice", Secret: password}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("%s: log lacks %q: %s", password, want, out.String())
+		}
 	}
 }
