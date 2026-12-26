@@ -26,13 +26,13 @@ type slowProvider struct {
 	release chan struct{}
 }
 
-func (p *slowProvider) Authenticate(ctx context.Context, _ auth.Request) error {
+func (p *slowProvider) Authenticate(ctx context.Context, _ auth.Request) (auth.Grant, error) {
 	p.asked.Add(1)
 	select {
 	case <-p.release:
-		return nil
+		return auth.Grant{}, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return auth.Grant{}, ctx.Err()
 	}
 }
 
@@ -146,12 +146,12 @@ func TestClosedReverseManagerOpensNoListener(t *testing.T) {
 // lingeringProvider takes a moment to return after its context is canceled.
 type lingeringProvider struct{ asked, finished atomic.Bool }
 
-func (p *lingeringProvider) Authenticate(ctx context.Context, _ auth.Request) error {
+func (p *lingeringProvider) Authenticate(ctx context.Context, _ auth.Request) (auth.Grant, error) {
 	p.asked.Store(true)
 	<-ctx.Done()
 	time.Sleep(200 * time.Millisecond)
 	p.finished.Store(true)
-	return ctx.Err()
+	return auth.Grant{}, ctx.Err()
 }
 
 // orderBackend records whether it was closed before the login had returned.
@@ -186,7 +186,7 @@ func TestProviderStaysOpenForALoginPastTheShutdownDeadline(t *testing.T) {
 
 			login := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
 			login.Header.Set("Authorization", basicHeader("remote:secret"))
-			go func() { _, _ = s.authenticate(login) }()
+			go func() { _, _, _ = s.authenticate(login) }()
 			waitFor(t, provider.asked.Load)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -222,7 +222,7 @@ func TestShutdownWaitsForLoginsWithoutAccounting(t *testing.T) {
 
 	login := httptest.NewRequest(http.MethodGet, "/v1/events", nil)
 	login.Header.Set("Authorization", basicHeader("remote:secret"))
-	go func() { _, _ = s.authenticate(login) }()
+	go func() { _, _, _ = s.authenticate(login) }()
 	waitFor(t, provider.asked.Load)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -237,7 +237,7 @@ func TestShutdownWaitsForLoginsWithoutAccounting(t *testing.T) {
 	provider.asked.Store(false)
 	bounded, stopWaiting := context.WithTimeout(context.Background(), time.Second)
 	defer stopWaiting()
-	if _, err := s.authenticate(login.WithContext(bounded)); err == nil || provider.asked.Load() {
+	if _, _, err := s.authenticate(login.WithContext(bounded)); err == nil || provider.asked.Load() {
 		t.Errorf("a login after Shutdown reached the provider: %v", err)
 	}
 }

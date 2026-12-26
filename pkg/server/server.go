@@ -406,25 +406,60 @@ func (s *Server) closeBackends(ctx context.Context) error {
 	}
 }
 
-// authenticate checks the request's credentials. An exiting process stops
-// waiting for a provider that has not answered.
-func (s *Server) authenticate(r *http.Request) (string, error) {
+// authenticate checks the request's credentials, and returns what the login is
+// held to. An exiting process stops waiting for a provider that has not
+// answered.
+func (s *Server) authenticate(r *http.Request) (string, *grant, error) {
+	return s.login(r.Context(), r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
+}
+
+// login is authenticate for credentials taken from an earlier request.
+func (s *Server) login(ctx context.Context, header, path, clientAddr string) (string, *grant, error) {
 	done, ok := s.acct.login()
 	if !ok {
-		return "", context.Canceled
+		return "", nil, context.Canceled
 	}
 	defer done()
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(s.acct.exiting(), cancel)
 	defer stop()
-	return s.rules.AuthenticateClient(ctx, r.Header.Get("Authorization"), r.URL.Path, r.RemoteAddr)
+	return s.rules.authenticateGrant(ctx, header, path, clientAddr)
+}
+
+// admitRules judges a requested tunnel by the login's own rules, and by the
+// restrictions file where those leave it to the file. The restriction is nil
+// unless the file judged.
+func (s *Server) admitRules(claims *protocol.JwtTunnelConfig, g *grant, path, auth, commonName, user string) (*RestrictionConfig, bool) {
+	if g != nil {
+		claims.Access = g
+	}
+	if allowed, decides := g.allows(claims); decides {
+		return nil, allowed
+	}
+	if s.rules == nil {
+		return nil, true
+	}
+	return s.rules.ValidateMatchUser(claims, path, auth, commonName, user)
 }
 
 // dialTarget connects a forward tunnel. An exiting process gives up on the
 // dials still pending, so that their handlers are gone before the providers are.
-func (s *Server) dialTarget(network, addr string) (net.Conn, error) {
+// access, if set, sees each address a name resolves to before it is reached.
+func (s *Server) dialTarget(network, addr string, access protocol.Access) (net.Conn, error) {
 	d := net.Dialer{Timeout: 10 * time.Second}
+	if access != nil && (network == "tcp" || network == "udp") {
+		d.ControlContext = func(_ context.Context, network, address string, _ syscall.RawConn) error {
+			dst, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			if access.Denied(strings.TrimRight(network, "46"), dst) {
+				return fmt.Errorf("%s is denied to this user", dst)
+			}
+			return nil
+		}
+	}
 	return d.DialContext(s.acct.exiting(), network, addr)
 }
 
@@ -623,7 +658,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Authenticate the user before reading the tunnel token, so an unknown
 	// caller learns nothing about the rules.
-	user, err := s.authenticate(r)
+	user, held, err := s.authenticate(r)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("Authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
@@ -667,20 +702,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	claims.Owner, claims.ClientAddr = user, r.RemoteAddr
 
 	// Validate restrictions
-	var rule *RestrictionConfig
-	if s.rules != nil {
-		auth := r.Header.Get("Authorization")
-		commonName := ""
-		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-			commonName = r.TLS.PeerCertificates[0].Subject.CommonName
-		}
-		var allowed bool
-		rule, allowed = s.rules.ValidateMatchUser(claims, r.URL.Path, auth, commonName, user)
-		if !allowed {
-			slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "user", user, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
-			http.Error(w, "Forbidden by restrictions", http.StatusForbidden)
-			return
-		}
+	commonName := ""
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		commonName = r.TLS.PeerCertificates[0].Subject.CommonName
+	}
+	rule, allowed := s.admitRules(claims, held, r.URL.Path, r.Header.Get("Authorization"), commonName, user)
+	if !allowed {
+		slog.Warn("Tunnel rejected by restrictions", "tunnel_id", claims.ID, "user", user, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port, "path", r.URL.Path, "client", r.RemoteAddr)
+		http.Error(w, "Forbidden by restrictions", http.StatusForbidden)
+		return
 	}
 	if user != "" {
 		slog.Info("User admitted", "user", user, "tunnel_id", claims.ID, "proto", getProtoName(claims.Protocol), "remote", claims.Remote, "port", claims.Port)
@@ -804,7 +834,7 @@ func (s *Server) handleConnection(wsConn *wst.Conn, claims *protocol.JwtTunnelCo
 			}
 		}
 
-		conn, err := s.dialTarget(network, targetAddr)
+		conn, err := s.dialTarget(network, targetAddr, claims.Access)
 		if err != nil {
 			slog.Error("Failed to connect to target", "network", network, "target", targetAddr, "err", err)
 			return
@@ -858,7 +888,7 @@ func (s *Server) handleGorillaConnection(wsConn *websocket.Conn, claims *protoco
 			}
 		}
 
-		conn, err := s.dialTarget(network, targetAddr)
+		conn, err := s.dialTarget(network, targetAddr, claims.Access)
 		if err != nil {
 			slog.Error("Failed to connect to target (gorilla)", "network", network, "target", targetAddr, "err", err)
 			return
@@ -969,7 +999,7 @@ func (s *Server) handleHttp2Connection(w http.ResponseWriter, r *http.Request, c
 			}
 		}
 
-		conn, err := s.dialTarget(network, targetAddr)
+		conn, err := s.dialTarget(network, targetAddr, claims.Access)
 		if err != nil {
 			slog.Error("Failed to connect to target", "network", network, "target", targetAddr, "err", err)
 			_ = rwc.Close()
@@ -1055,7 +1085,7 @@ func (s *Server) serveTun(pc tun.PacketConn, claims *protocol.JwtTunnelConfig, r
 	defer acct.end(auth.CauseUserRequest)
 	err := tun.Serve(s.ctx, acct.packets(pc), tun.Options{
 		MTU:             uint32(claims.Protocol.Tun.Mtu),
-		Authorize:       func(f tun.Flow) bool { return s.authorizeTunFlow(rule, f) },
+		Authorize:       func(f tun.Flow) bool { return s.authorizeTunFlow(claims.Access, rule, f) },
 		UDPIdleTimeout:  s.Config.TunUdpTimeout,
 		SharedFlowSlots: s.tunFlowSlots,
 		Logger:          log,

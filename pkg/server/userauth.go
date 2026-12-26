@@ -110,11 +110,18 @@ func (r *RestrictionsRules) Authenticate(ctx context.Context, authHeader, path s
 // credentials, ErrAuthBusy when overloaded or a provider cannot answer, or the
 // context's error when the request is canceled.
 func (r *RestrictionsRules) AuthenticateClient(ctx context.Context, authHeader, path, clientAddr string) (string, error) {
+	user, _, err := r.authenticateGrant(ctx, authHeader, path, clientAddr)
+	return user, err
+}
+
+// authenticateGrant is AuthenticateClient that also returns what the login is
+// held to, nil for a local user or a provider that sets no rules.
+func (r *RestrictionsRules) authenticateGrant(ctx context.Context, authHeader, path, clientAddr string) (string, *grant, error) {
 	if r == nil || !r.authEnabled() {
-		return "", nil
+		return "", nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	scheme, value, _ := strings.Cut(strings.TrimSpace(authHeader), " ")
@@ -123,9 +130,9 @@ func (r *RestrictionsRules) AuthenticateClient(ctx context.Context, authHeader, 
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 		if err != nil {
 			if err := compareBcrypt(ctx, dummyBcrypt(), nil); errors.Is(err, ErrAuthBusy) || ctx.Err() != nil {
-				return "", err
+				return "", nil, err
 			}
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		}
 		name, password, found := strings.Cut(string(raw), ":")
 		if found && r.external(name) {
@@ -141,19 +148,19 @@ func (r *RestrictionsRules) AuthenticateClient(ctx context.Context, authHeader, 
 		// The compare runs for unknown names too, so timing does not reveal them.
 		if err := compareBcrypt(ctx, hash, []byte(password)); err != nil {
 			if errors.Is(err, ErrAuthBusy) || ctx.Err() != nil {
-				return "", err
+				return "", nil, err
 			}
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		}
 		if !known {
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		}
-		return u.Name, nil
+		return u.Name, nil, nil
 
 	case strings.EqualFold(scheme, "Bearer"):
 		// An empty token is never a credential, even if its digest is stored.
 		if value == "" {
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		}
 		name := lastPathSegment(path)
 		if r.external(name) {
@@ -161,15 +168,15 @@ func (r *RestrictionsRules) AuthenticateClient(ctx context.Context, authHeader, 
 		}
 		u := r.findUser(name)
 		if u == nil || u.TokenSHA256 == "" {
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		}
 		want, err := hex.DecodeString(u.TokenSHA256)
 		if err != nil || !hmac.Equal(TokenDigest(value), want) {
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		}
-		return u.Name, nil
+		return u.Name, nil, nil
 	}
-	return "", ErrAuthFailed
+	return "", nil, ErrAuthFailed
 }
 
 // external reports whether name is for the external providers to judge. A name
@@ -186,9 +193,9 @@ func (r *RestrictionsRules) external(name string) bool {
 // it full is refused at once, so a slow provider cannot queue handlers.
 var externalSlots = make(chan struct{}, 256)
 
-func (r *RestrictionsRules) askProviders(ctx context.Context, req auth.Request) (string, error) {
+func (r *RestrictionsRules) askProviders(ctx context.Context, req auth.Request) (string, *grant, error) {
 	if req.Secret == "" {
-		return "", ErrAuthFailed
+		return "", nil, ErrAuthFailed
 	}
 	// Providers that were listed but never started must not be skipped.
 	listed := 0
@@ -198,32 +205,37 @@ func (r *RestrictionsRules) askProviders(ctx context.Context, req auth.Request) 
 		}
 	}
 	if len(r.backends) != listed {
-		return "", ErrAuthBusy
+		return "", nil, ErrAuthBusy
 	}
 	select {
 	case externalSlots <- struct{}{}:
 	default:
-		return "", ErrAuthBusy
+		return "", nil, ErrAuthBusy
 	}
 	defer func() { <-externalSlots }()
 
 	for _, p := range r.backends {
-		err := p.Authenticate(ctx, req)
+		rules, err := p.Authenticate(ctx, req)
 		switch {
 		case err == nil:
-			return req.User, nil
+			g, err := parseGrant(rules.Allow, rules.Deny)
+			if err != nil {
+				slog.Warn("Login refused: unreadable rule", "user", req.User, "err", err)
+				return "", nil, ErrAuthFailed
+			}
+			return req.User, g, nil
 		case errors.Is(err, auth.ErrUnknownUser):
 			continue
 		case errors.Is(err, auth.ErrRejected):
-			return "", ErrAuthFailed
+			return "", nil, ErrAuthFailed
 		case ctx.Err() != nil:
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		default:
 			slog.Warn("Authentication provider unavailable", "err", err)
-			return "", ErrAuthBusy
+			return "", nil, ErrAuthBusy
 		}
 	}
-	return "", ErrAuthFailed
+	return "", nil, ErrAuthFailed
 }
 
 func (r *RestrictionsRules) findUser(name string) *UserConfig {

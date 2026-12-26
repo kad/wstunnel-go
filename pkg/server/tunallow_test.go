@@ -47,7 +47,7 @@ func TestAuthorizeTunFlowTunAllow(t *testing.T) {
 		{"11.0.0.1:443", false, "outside every listed network"},
 		{"[2001:db8::1]:443", false, "IPv6 is not listed"},
 	} {
-		if got := s.authorizeTunFlow(nil, flow("tcp", tc.dst)); got != tc.want {
+		if got := s.authorizeTunFlow(nil, nil, flow("tcp", tc.dst)); got != tc.want {
 			t.Errorf("authorizeTunFlow(%s) = %v, want %v (%s)", tc.dst, got, tc.want, tc.why)
 		}
 	}
@@ -55,7 +55,7 @@ func TestAuthorizeTunFlowTunAllow(t *testing.T) {
 
 func TestTunAllowDoesNotLiftTheDenyList(t *testing.T) {
 	s := NewServer(Config{TunAllow: []string{"127.0.0.0/8"}})
-	if s.authorizeTunFlow(nil, flow("tcp", "127.0.0.1:80")) {
+	if s.authorizeTunFlow(nil, nil, flow("tcp", "127.0.0.1:80")) {
 		t.Fatal("tun_allow alone allowed loopback; the deny list must still apply")
 	}
 	rules := tunRules(t, `
@@ -70,10 +70,10 @@ restrictions:
         protocol: [Tcp]
         cidr: [127.0.0.1/32]
 `)
-	if !s.authorizeTunFlow(&rules.Restrictions[0], flow("tcp", "127.0.0.1:80")) {
+	if !s.authorizeTunFlow(nil, &rules.Restrictions[0], flow("tcp", "127.0.0.1:80")) {
 		t.Fatal("a rule naming 127.0.0.1/32 plus tun_allow covering it should allow loopback")
 	}
-	if s.authorizeTunFlow(&rules.Restrictions[0], flow("tcp", "10.0.0.1:80")) {
+	if s.authorizeTunFlow(nil, &rules.Restrictions[0], flow("tcp", "10.0.0.1:80")) {
 		t.Fatal("a destination outside tun_allow was allowed because the rule had no CIDR for it")
 	}
 }
@@ -81,7 +81,7 @@ restrictions:
 func TestInvalidTunAllowDeniesEveryTunFlow(t *testing.T) {
 	s := NewServer(Config{TunAllow: []string{"10.0.0.0/8", "bogus"}})
 	for _, dst := range []string{"10.1.2.3:80", "203.0.113.7:80", "[2001:db8::1]:80"} {
-		if s.authorizeTunFlow(nil, flow("tcp", dst)) {
+		if s.authorizeTunFlow(nil, nil, flow("tcp", dst)) {
 			t.Errorf("flow to %s was allowed although tun_allow failed to parse; it must fail closed", dst)
 		}
 	}
@@ -89,7 +89,7 @@ func TestInvalidTunAllowDeniesEveryTunFlow(t *testing.T) {
 
 func TestNoTunAllowMeansNoExtraLimit(t *testing.T) {
 	s := NewServer(Config{})
-	if !s.authorizeTunFlow(nil, flow("tcp", "203.0.113.7:80")) {
+	if !s.authorizeTunFlow(nil, nil, flow("tcp", "203.0.113.7:80")) {
 		t.Fatal("without tun_allow an ordinary public destination must be allowed")
 	}
 }

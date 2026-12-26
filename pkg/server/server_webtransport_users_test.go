@@ -15,7 +15,7 @@ func TestWebTransportAuthenticate(t *testing.T) {
 	t.Run("no credentials", func(t *testing.T) {
 		rw := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodConnect, "/xyz/fkzl", nil)
-		user, ok := w.authenticate(rw, r)
+		user, _, ok := w.authenticate(rw, r)
 		if ok || user != "" {
 			t.Fatalf("authenticate = (%q, %v); want (\"\", false)", user, ok)
 		}
@@ -31,7 +31,7 @@ func TestWebTransportAuthenticate(t *testing.T) {
 		rw := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodConnect, "/xyz/fkzl", nil)
 		r.Header.Set("Authorization", basicHeader("fkzl:nope"))
-		if _, ok := w.authenticate(rw, r); ok || rw.Code != http.StatusUnauthorized {
+		if _, _, ok := w.authenticate(rw, r); ok || rw.Code != http.StatusUnauthorized {
 			t.Fatalf("ok = %v, status = %d; want false, 401", ok, rw.Code)
 		}
 	})
@@ -40,7 +40,7 @@ func TestWebTransportAuthenticate(t *testing.T) {
 		rw := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodConnect, "/xyz/other", nil)
 		r.Header.Set("Authorization", basicHeader("fkzl:secret"))
-		user, ok := w.authenticate(rw, r)
+		user, _, ok := w.authenticate(rw, r)
 		if !ok || user != "fkzl" {
 			t.Fatalf("authenticate = (%q, %v); want (\"fkzl\", true)", user, ok)
 		}

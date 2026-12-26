@@ -12,6 +12,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/kad/wstunnel-go/internal/wstvsa"
 	"github.com/kad/wstunnel-go/internal/yamlkeys"
 	"github.com/kad/wstunnel-go/pkg/auth"
 )
@@ -24,6 +25,7 @@ type config struct {
 	nas                    string
 	timeout                time.Duration
 	retries                int
+	vendor                 uint32 // of wstunnel's vendor-specific attributes
 }
 
 // resend is how long to wait for a reply before sending the request again.
@@ -37,17 +39,18 @@ func (c config) acctWait() time.Duration { return c.timeout / acctAttempts }
 // missing one stops the server from starting.
 func parse(n *yaml.Node) (auth.Parsed, error) {
 	var none auth.Parsed
-	if err := yamlkeys.Check(n, "auth_server", "acct_server", "secret", "secret_file", "nas_identifier", "timeout", "retries"); err != nil {
+	if err := yamlkeys.Check(n, "auth_server", "acct_server", "secret", "secret_file", "nas_identifier", "timeout", "retries", "vendor_id"); err != nil {
 		return none, err
 	}
 	raw := struct {
-		AuthServer    string `yaml:"auth_server"`
-		AcctServer    string `yaml:"acct_server"`
-		Secret        string `yaml:"secret"`
-		SecretFile    string `yaml:"secret_file"`
-		NASIdentifier string `yaml:"nas_identifier"`
-		Timeout       string `yaml:"timeout"`
-		Retries       *int   `yaml:"retries"`
+		AuthServer    string  `yaml:"auth_server"`
+		AcctServer    string  `yaml:"acct_server"`
+		Secret        string  `yaml:"secret"`
+		SecretFile    string  `yaml:"secret_file"`
+		NASIdentifier string  `yaml:"nas_identifier"`
+		Timeout       string  `yaml:"timeout"`
+		Retries       *int    `yaml:"retries"`
+		VendorID      *uint32 `yaml:"vendor_id"`
 	}{NASIdentifier: "wstunnel", Timeout: "3s"}
 	if err := n.Decode(&raw); err != nil {
 		return none, err
@@ -94,6 +97,17 @@ func parse(n *yaml.Node) (auth.Parsed, error) {
 			return none, errors.New("retries: want 0 to 10")
 		}
 		cfg.retries = *raw.Retries
+	}
+
+	if raw.VendorID != nil && *raw.VendorID == 0 {
+		return none, fmt.Errorf("vendor_id: want 1 to %d", wstvsa.MaxVendorID)
+	}
+	var configured uint32
+	if raw.VendorID != nil {
+		configured = *raw.VendorID
+	}
+	if cfg.vendor, err = wstvsa.VendorID(configured); err != nil {
+		return none, fmt.Errorf("vendor_id: %w", err)
 	}
 
 	return auth.Parsed{

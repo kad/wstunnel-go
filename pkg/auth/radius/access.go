@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2869"
 
+	"github.com/kad/wstunnel-go/internal/wstvsa"
 	"github.com/kad/wstunnel-go/pkg/auth"
 )
 
@@ -26,14 +28,15 @@ const (
 // Authenticate sends a PAP Access-Request. Every request and reply carries a
 // Message-Authenticator: without it a reply over UDP can be forged
 // (CVE-2024-3596).
-func (b *backend) Authenticate(ctx context.Context, req auth.Request) error {
+func (b *backend) Authenticate(ctx context.Context, req auth.Request) (auth.Grant, error) {
+	var none auth.Grant
 	if len(req.Secret) > maxPassword || len(req.User) > maxUserName {
 		slog.Warn("RADIUS cannot carry these credentials", "user_bytes", len(req.User), "password_bytes", len(req.Secret))
-		return auth.ErrRejected
+		return none, auth.ErrRejected
 	}
 	packet, err := b.accessRequest(req)
 	if err != nil {
-		return unavailable(err)
+		return none, unavailable(err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.timeout)
@@ -41,15 +44,79 @@ func (b *backend) Authenticate(ctx context.Context, req auth.Request) error {
 	client := radius.Client{Retry: b.cfg.resend(), MaxPacketErrors: 10}
 	reply, err := client.Exchange(ctx, packet, b.cfg.authServer)
 	if err != nil {
-		return unavailable(err)
+		return none, unavailable(err)
 	}
 	if !replyAuthentic(reply, packet.Authenticator, b.cfg.secret) {
-		return unavailable(fmt.Errorf("reply from %s lacks a valid Message-Authenticator", b.cfg.authServer))
+		return none, unavailable(fmt.Errorf("reply from %s lacks a valid Message-Authenticator", b.cfg.authServer))
 	}
 	if reply.Code != radius.CodeAccessAccept {
-		return auth.ErrRejected
+		return none, auth.ErrRejected
 	}
-	return nil
+	return b.grant(req.User, reply)
+}
+
+// grant reads wstunnel's attributes from an Access-Accept. One under our vendor
+// ID that cannot be read refuses the login: it may be what would have limited it.
+func (b *backend) grant(user string, reply *radius.Packet) (auth.Grant, error) {
+	var g auth.Grant
+	var others []uint32
+	ours := false
+	for _, avp := range reply.Attributes {
+		if avp.Type != rfc2865.VendorSpecific_Type {
+			continue
+		}
+		vendor, subs, err := radius.VendorSpecific(avp.Attribute)
+		if err != nil {
+			// The library wants a byte after the vendor ID, so ours with
+			// nothing in it lands here too.
+			if v := avp.Attribute; len(v) == 4 && binary.BigEndian.Uint32(v) == b.cfg.vendor {
+				return refused(user, "an empty vendor attribute")
+			}
+			continue
+		}
+		if vendor != b.cfg.vendor {
+			others = append(others, vendor)
+			continue
+		}
+		ours = true
+		for first := true; first || len(subs) > 0; first = false {
+			if len(subs) < 2 || subs[1] < 2 || int(subs[1]) > len(subs) {
+				return refused(user, "a malformed vendor attribute")
+			}
+			value := string(subs[2:subs[1]])
+			switch subs[0] {
+			case wstvsa.Allow:
+				g.Allow = append(g.Allow, value)
+			case wstvsa.Deny:
+				g.Deny = append(g.Deny, value)
+			case wstvsa.TunnelLocal, wstvsa.TunnelRemote:
+				slog.Warn("RADIUS tunnel attributes are not supported yet", "user", user)
+			default:
+				return refused(user, fmt.Sprintf("unknown vendor attribute %d", subs[0]))
+			}
+			subs = subs[subs[1]:]
+		}
+	}
+	// Who says what the user may do; denies of RADIUS apply on top of the file.
+	source := "file"
+	switch {
+	case len(g.Allow) > 0:
+		source = "radius"
+	case len(g.Deny) > 0:
+		source = "file+deny"
+	}
+	log := slog.With("user", user, "rules", source, "allow", len(g.Allow), "deny", len(g.Deny))
+	if !ours && len(others) > 0 {
+		// The usual sign of a vendor ID that differs from the RADIUS server's.
+		log = log.With("vendor_ids", others)
+	}
+	log.Info("RADIUS login")
+	return g, nil
+}
+
+func refused(user, why string) (auth.Grant, error) {
+	slog.Warn("RADIUS login refused", "user", user, "err", why)
+	return auth.Grant{}, fmt.Errorf("radius: %w: %s", auth.ErrRejected, why)
 }
 
 func unavailable(err error) error {

@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"time"
 
@@ -163,8 +164,21 @@ type JwtTunnelConfig struct {
 	Owner string `json:"-"`
 	// ClientAddr is the client's network address, set by the server for
 	// accounting. It is never read from or written to the token.
-	ClientAddr    string `json:"-"`
+	ClientAddr string `json:"-"`
+	// Access holds the tunnel to its login's own rules, set by the server after
+	// authentication; nil if it has none. It is never read from the token.
+	Access        Access `json:"-"`
 	jwt.MapClaims `json:"-"`
+}
+
+// Access is what a login's own rules say about where its tunnel may go.
+type Access interface {
+	// Denied reports whether an address about to be reached is forbidden.
+	// network is "tcp" or "udp".
+	Denied(network string, dst netip.AddrPort) bool
+	// TunFlow judges one flow of a tun session. decides is false when the rule
+	// that admitted the session is to judge it.
+	TunFlow(network string, dst netip.AddrPort) (allowed, decides bool)
 }
 
 // Implement jwt.Claims interface manually to avoid extra fields in JSON
