@@ -10,10 +10,10 @@ They are vendor-specific attributes under vendor ID `16080443`, which is not reg
 |--------|------|---------|
 | 1 | `WST-Allow` | one thing the user may ask for |
 | 2 | `WST-Deny` | one thing the user may not do |
-| 3 | `WST-Tunnel-Local` | reserved; the server logs and ignores it |
-| 4 | `WST-Tunnel-Remote` | reserved; the server logs and ignores it |
+| 3 | `WST-Tunnel-Local` | a `-L` tunnel added to the login |
+| 4 | `WST-Tunnel-Remote` | a `-R` tunnel added to the login |
 
-Each attribute holds one rule, up to 247 bytes, and both may be repeated.
+Each attribute holds one rule or tunnel, up to 247 bytes, and all may be repeated.
 
 ## FreeRADIUS
 
@@ -115,6 +115,44 @@ Rules name one of `tcp` and `udp`, so write them for both if the user has both.
 
 `tunnel tun` lets the user open a tun session and nothing more: each flow inside it needs a `tunnel tcp` or `tunnel udp` rule too. Loopback, link-local, metadata and multicast destinations stay closed unless a rule names an address or network inside that range, as with the file. The server's own tun settings and `tun_allow` still apply.
 
+## Server tunnels
+
+RADIUS can give a login tunnels of its own, which a Go client opens when started with `--accept-server-tunnels`:
+
+```
+alice	Cleartext-Password := "alice-pw"
+	WST-Tunnel-Local  += "tcp://127.0.0.1:5432:db.corp.example:5432",
+	WST-Tunnel-Local  += "socks5://127.0.0.1:1080",
+	WST-Tunnel-Remote += "tcp://127.0.0.1:2222:localhost:22",
+	WST-Allow         += "tunnel tcp 10.1.0.0/16:*"
+```
+
+```sh
+wstunnel-go client --accept-server-tunnels \
+  --http-upgrade-credentials "Basic <base64 of name:password>" wss://tunnel.example.com
+```
+
+A value is what `-L` (for `WST-Tunnel-Local`) or `-R` (for `WST-Tunnel-Remote`) takes, with these differences:
+
+- Only `tcp://`, `udp://`, `socks5://` and `http://`.
+- `tcp` and `udp` are `[bind:]port:host:port`; `socks5` and `http` are `[bind:]port`. Ports are 1 to 65535.
+- The options are `timeout_sec` in whole seconds (`udp`, `socks5`, `http`), `login` with `password` (`socks5`, `http`) and `proxy_protocol` (local `tcp` and `http`). Anything else, or a `login` without a `password`, is refused.
+- A value that cannot be read refuses the whole login, as a rule does.
+
+What the server permits for them:
+
+- A local `tcp` or `udp` tunnel permits exactly its destination, and a remote tunnel exactly its listener on the server. No `WST-Allow` is needed for those, and the `restrictions` file cannot refuse them. `WST-Deny` still does.
+- A local `socks5` or `http` tunnel permits **nothing**: where it goes is not known in advance. Give the user a `WST-Allow` or a rule in the file for it.
+- The permission belongs to the login, whether or not the client opens the tunnel.
+
+On the client:
+
+- **Opting in trusts the server.** It chooses what listens on your machine, on any address, and which hosts your machine connects to for reverse tunnels.
+- The list is asked for once, at start. Restart the client to pick up a change. While the server is unreachable or busy the client keeps trying.
+- A server tunnel identical to one given with `-L` or `-R` is opened once. A server `-L` whose port is taken by anything else stops the client. A server `-R` that would share its listener on the server with another reverse tunnel of this client, but not its target or options, stops the client too. One whose port is held by someone else on the server is retried, as with `-R`.
+- A value may hold a proxy password. Neither side logs it, but it is in the RADIUS reply and reaches the client.
+- The Rust client logs in as before and never gets server tunnels.
+
 ## Changing the vendor ID
 
 The server and the RADIUS server must use the same number.
@@ -123,7 +161,7 @@ The server and the RADIUS server must use the same number.
 - FreeRADIUS: `make radius-dictionary RADIUS_VENDOR_ID=12345` writes `bin/dictionary.wstunnel`.
 - `radius-debug`: `--vendor-id 12345`.
 
-If the two differ, the server takes the rules for another vendor's and ignores them, and the user **falls back to the restrictions file**, which may allow more than RADIUS did. Every RADIUS login is logged with what judges it: `rules=radius`, `rules=file+deny` (the file, less the `WST-Deny` rules) or `rules=file`, the last with the vendor IDs seen if the reply had vendor attributes and none was ours. Do not give RADIUS users broad rules in the file.
+If the two differ, the server takes the rules for another vendor's and ignores them, and the user **falls back to the restrictions file**, which may allow more than RADIUS did. Every RADIUS login is logged with what judges it: `rules=radius`, `rules=file+deny` (the file, less the `WST-Deny` rules) or `rules=file`, the last with the vendor IDs seen if the reply had vendor attributes and none was ours. The two `file` values end in `+tunnels` when RADIUS also adds server tunnels. Do not give RADIUS users broad rules in the file.
 
 ## Trying it without FreeRADIUS
 
