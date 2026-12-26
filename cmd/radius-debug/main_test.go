@@ -5,11 +5,13 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/kad/wstunnel-go/internal/radiusdebug"
 )
 
 func run(args ...string) (listen []string, secret string, users map[string]string, err error) {
-	app := newApp(func(l []string, s string, u map[string]string) error {
-		listen, secret, users = l, s, u
+	app := newApp(func(l []string, s *radiusdebug.Server) error {
+		listen, secret, users = l, string(s.Secret), s.Users
 		return nil
 	})
 	app.Writer, app.ErrWriter = io.Discard, io.Discard
@@ -36,6 +38,29 @@ func TestFlags(t *testing.T) {
 		{"--secret", "s", "stray"},             // no arguments are taken
 	} {
 		if _, _, _, err := run(args...); err == nil {
+			t.Errorf("%q was accepted", args)
+		}
+	}
+}
+
+func TestRuleFlags(t *testing.T) {
+	var got *radiusdebug.Server
+	app := newApp(func(_ []string, s *radiusdebug.Server) error { got = s; return nil })
+	app.Writer, app.ErrWriter = io.Discard, io.Discard
+	err := app.Run([]string{"radius-debug", "--secret", "s", "--user", "alice:pw", "--vendor-id", "42",
+		"--allow", "alice=tunnel tcp *:22,23", "--allow", "alice=reverse unix /a=b", "--deny", "alice=tunnel tun"})
+	if err != nil || got.VendorID != 42 ||
+		!slices.Equal(got.Allow["alice"], []string{"tunnel tcp *:22,23", "reverse unix /a=b"}) ||
+		!slices.Equal(got.Deny["alice"], []string{"tunnel tun"}) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	for _, args := range [][]string{
+		{"--allow", "tunnel tun"},                     // no user
+		{"--user", "a:p", "--deny", "bob=tunnel tun"}, // not a user
+		{"--user", "a:p", "--allow", "a="},            // no rule
+		{"--vendor-id", "16777216"},                   // too big
+	} {
+		if err := app.Run(append([]string{"radius-debug", "--secret", "s"}, args...)); err == nil {
 			t.Errorf("%q was accepted", args)
 		}
 	}

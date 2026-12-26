@@ -15,6 +15,7 @@ import (
 	"github.com/urfave/cli/v2"
 
 	"github.com/kad/wstunnel-go/internal/radiusdebug"
+	"github.com/kad/wstunnel-go/internal/wstvsa"
 )
 
 func main() {
@@ -23,7 +24,7 @@ func main() {
 	}
 }
 
-func newApp(serve func(listen []string, secret string, users map[string]string) error) *cli.App {
+func newApp(serve func(listen []string, server *radiusdebug.Server) error) *cli.App {
 	return &cli.App{
 		Name:  "radius-debug",
 		Usage: "RADIUS server for trying out wstunnel-go logins and accounting; not for production",
@@ -35,6 +36,9 @@ func newApp(serve func(listen []string, secret string, users map[string]string) 
 			&cli.StringFlag{Name: "acct-listen", Value: "127.0.0.1:1813", Usage: "UDP address for accounting"},
 			&cli.StringFlag{Name: "secret", Usage: "shared secret", Required: true},
 			&cli.StringSliceFlag{Name: "user", Usage: "name:password that may log in; repeat for more"},
+			&cli.StringSliceFlag{Name: "allow", Usage: `name=rule sent as WST-Allow, e.g. "alice=tunnel tcp *:22"; repeat for more`},
+			&cli.StringSliceFlag{Name: "deny", Usage: "name=rule sent as WST-Deny; repeat for more"},
+			&cli.UintFlag{Name: "vendor-id", Usage: "vendor ID of those attributes (default: the built-in one)"},
 		},
 		Action: func(c *cli.Context) error {
 			if c.Args().Present() {
@@ -48,19 +52,35 @@ func newApp(serve func(listen []string, secret string, users map[string]string) 
 				}
 				users[name] = password
 			}
+			vendor := c.Uint("vendor-id")
+			if vendor > wstvsa.MaxVendorID {
+				return fmt.Errorf("--vendor-id: want at most %d", wstvsa.MaxVendorID)
+			}
+			server := &radiusdebug.Server{
+				Secret: []byte(c.String("secret")), Users: users, Out: os.Stdout, VendorID: uint32(vendor),
+				Allow: map[string][]string{}, Deny: map[string][]string{},
+			}
+			for flag, into := range map[string]map[string][]string{"allow": server.Allow, "deny": server.Deny} {
+				for _, v := range c.StringSlice(flag) {
+					name, rule, ok := strings.Cut(v, "=")
+					if !ok || rule == "" || users[name] == "" {
+						return fmt.Errorf("--%s: want name=rule for a --user", flag)
+					}
+					into[name] = append(into[name], rule)
+				}
+			}
 			listen := []string{c.String("listen")}
 			if acct := c.String("acct-listen"); acct != listen[0] {
 				listen = append(listen, acct)
 			}
-			return serve(listen, c.String("secret"), users)
+			return serve(listen, server)
 		},
 	}
 }
 
 // serve answers on every address. Both kinds of request are answered on each, so
 // pointing a client at the wrong one still shows what it sends.
-func serve(listen []string, secret string, users map[string]string) error {
-	server := &radiusdebug.Server{Secret: []byte(secret), Users: users, Out: os.Stdout}
+func serve(listen []string, server *radiusdebug.Server) error {
 	failed := make(chan error, len(listen))
 	for _, addr := range listen {
 		pc, err := net.ListenPacket("udp", addr)
@@ -70,6 +90,6 @@ func serve(listen []string, secret string, users map[string]string) error {
 		fmt.Printf("Listening on %v\n", pc.LocalAddr())
 		go func() { failed <- server.Serve(pc) }()
 	}
-	fmt.Printf("%d user(s) may log in. For testing only.\n", len(users))
+	fmt.Printf("%d user(s) may log in. For testing only.\n", len(server.Users))
 	return <-failed
 }

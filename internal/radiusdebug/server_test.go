@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
+	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -125,4 +127,39 @@ func TestAccountingIsPrinted(t *testing.T) {
 	}
 	wantInOutput(t, out, "Accounting-Request", "Acct-Status-Type: Stop", `User-Name: "alice"`,
 		"Acct-Input-Octets: 1234", "Acct-Terminate-Cause: Admin-Reboot", "Event-Timestamp: 19")
+}
+
+func TestAcceptCarriesTheUsersRules(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	s := &Server{Secret: []byte("right"), Users: map[string]string{"alice": "pw", "bob": "pw"}, Out: &buffer{},
+		Allow: map[string][]string{"alice": {"tunnel tcp *:22"}}, Deny: map[string][]string{"alice": {"tunnel tcp *:23"}},
+		VendorID: 42}
+	go func() { _ = s.Serve(pc) }()
+	rules := func(user string) (out []string) {
+		reply, err := login(t, pc.LocalAddr().String(), "right", user, "pw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, avp := range reply.Attributes {
+			if avp.Type != rfc2865.VendorSpecific_Type {
+				continue
+			}
+			vendor, v, err := radius.VendorSpecific(avp.Attribute)
+			if err != nil || vendor != 42 || len(v) < 2 || int(v[1]) != len(v) {
+				t.Fatalf("vendor %d, value %q, %v", vendor, v, err)
+			}
+			out = append(out, fmt.Sprintf("%d %s", v[0], v[2:]))
+		}
+		return out
+	}
+	if got := rules("alice"); !slices.Equal(got, []string{"1 tunnel tcp *:22", "2 tunnel tcp *:23"}) {
+		t.Errorf("alice = %q", got)
+	}
+	if got := rules("bob"); got != nil {
+		t.Errorf("bob = %q", got)
+	}
 }

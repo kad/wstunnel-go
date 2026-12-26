@@ -41,7 +41,9 @@ type radiusServer struct {
 
 // startRadius runs the server of cmd/radius-debug inside the test, and keeps
 // the requests it answered.
-func startRadius(t *testing.T) *radiusServer {
+func startRadius(t *testing.T) *radiusServer { return startRadiusWith(t, nil) }
+
+func startRadiusWith(t *testing.T, allow map[string][]string) *radiusServer {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -52,6 +54,7 @@ func startRadius(t *testing.T) *radiusServer {
 	srv := &radiusdebug.Server{
 		Secret: []byte(radiusSecret),
 		Users:  radiusUsers,
+		Allow:  allow,
 		Out:    io.Discard,
 		Seen: func(p *radius.Packet) {
 			s.mu.Lock()
@@ -317,6 +320,25 @@ func TestRadius(t *testing.T) {
 				t.Error("the server did not stop")
 			}
 		})
+	}
+}
+
+// A user's WST-Allow limits them although the file allows everything.
+func TestRadiusRules(t *testing.T) {
+	bin := radiusBinary(t)
+	allowed, refused := echoPort(t), echoPort(t)
+	rs := startRadiusWith(t, map[string][]string{"alice": {fmt.Sprintf("tunnel tcp 127.0.0.1:%d", allowed)}})
+	port := freePort(t)
+	url := fmt.Sprintf("ws://127.0.0.1:%d", port)
+	startDaemon(t, bin, "server", "--restrict-config", rs.restrictions(t), url)
+	if err := waitForPort("127.0.0.1", port, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !echoes(forward(t, bin, url, "v1", basic("alice", "alice-pw"), allowed)) {
+		t.Error("the allowed tunnel carries nothing")
+	}
+	if echoes(forward(t, bin, url, "v1", basic("alice", "alice-pw"), refused)) {
+		t.Error("a tunnel outside the user's rules works")
 	}
 }
 

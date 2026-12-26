@@ -18,6 +18,8 @@ import (
 	"layeh.com/radius/rfc2865"
 	"layeh.com/radius/rfc2866"
 	"layeh.com/radius/rfc2869"
+
+	"github.com/kad/wstunnel-go/internal/wstvsa"
 )
 
 // Server answers Access-Request and Accounting-Request on one socket.
@@ -25,6 +27,10 @@ type Server struct {
 	Secret []byte
 	Users  map[string]string // name to cleartext password
 	Out    io.Writer
+	// Allow and Deny are the WST-Allow and WST-Deny rules sent with a user's
+	// Access-Accept, under VendorID, or the built-in one if it is 0.
+	Allow, Deny map[string][]string
+	VendorID    uint32
 	// Seen, if set, is called with each request that was answered, before the
 	// answer is sent.
 	Seen func(*radius.Packet)
@@ -96,6 +102,12 @@ func (s *Server) access(p *radius.Packet) (*radius.Packet, string) {
 		}
 	}
 	reply := p.Response(code)
+	if code == radius.CodeAccessAccept {
+		name := rfc2865.UserName_GetString(p)
+		if err := s.addRules(reply, name); err != nil {
+			return nil, "ignored: " + err.Error()
+		}
+	}
 	sum, err := s.messageAuthenticator(reply)
 	if err == nil {
 		err = rfc2869.MessageAuthenticator_Set(reply, sum)
@@ -104,6 +116,31 @@ func (s *Server) access(p *radius.Packet) (*radius.Packet, string) {
 		return nil, "ignored: " + err.Error()
 	}
 	return reply, fmt.Sprintf("%v: %s", code, why)
+}
+
+// addRules puts each of the user's rules in a Vendor-Specific attribute.
+func (s *Server) addRules(reply *radius.Packet, user string) error {
+	vendor, err := wstvsa.VendorID(s.VendorID)
+	if err != nil {
+		return err
+	}
+	for _, list := range []struct {
+		typ   byte
+		rules []string
+	}{{wstvsa.Allow, s.Allow[user]}, {wstvsa.Deny, s.Deny[user]}} {
+		for _, rule := range list.rules {
+			// 253 octets hold the vendor ID, the two sub-attribute octets and the text.
+			if len(rule) > 247 {
+				return fmt.Errorf("rule of %d bytes is too long for one attribute", len(rule))
+			}
+			vsa, err := radius.NewVendorSpecific(vendor, append([]byte{list.typ, byte(2 + len(rule))}, rule...))
+			if err != nil {
+				return err
+			}
+			reply.Add(rfc2865.VendorSpecific_Type, vsa)
+		}
+	}
+	return nil
 }
 
 // messageAuthenticator is the HMAC over the packet with that attribute zeroed
