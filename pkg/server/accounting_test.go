@@ -206,14 +206,22 @@ func accountingClient(url, mode string) *client.Client {
 	})
 }
 
+// freeAddr returns an address free for both TCP and UDP: a WebTransport server
+// needs the two.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := net.ListenPacket("udp", ln.Addr().String())
+		_ = ln.Close()
+		if err == nil {
+			_ = pc.Close()
+			return ln.Addr().String()
+		}
 	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
 }
 
 var accountingTransports = []struct {
