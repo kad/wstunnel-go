@@ -167,6 +167,10 @@ build-caddy-ldap: ## Build Caddy with the wstunnel-go module and LDAP support
 	@echo "Building Caddy with wstunnel-go module and LDAP..."
 	cd pkg/caddy && xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR) --with github.com/kad/wstunnel-go/pkg/auth/ldap
 
+.PHONY: test-ldap-interop
+test-ldap-interop: build-caddy-ldap ## Run the LDAP tests against OpenLDAP and lldap containers
+	WST_CADDY_BIN=$(CURDIR)/pkg/caddy/caddy tests/ldap/run.sh go test -count=1 -v -tags ldap -run 'TestDirectory|TestLDAP' ./pkg/auth/ldap/ ./tests/tester/
+
 .PHONY: check-caddy
 check-caddy: build-caddy ## Check if Caddy module is correctly registered
 	./pkg/caddy/caddy list-modules | grep wstunnel

@@ -91,3 +91,5 @@ jobs:
         run: make check-caddy
       - name: RADIUS end-to-end tests (builds Caddy with RADIUS)
         run: make test-radius-interop
+      - name: LDAP tests (OpenLDAP and lldap containers)
+        run: make test-ldap-interop
