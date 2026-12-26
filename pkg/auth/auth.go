@@ -35,6 +35,23 @@ type Grant struct {
 	Local, Remote []string
 }
 
+// Source says, for logs, what judges a login with this grant: the provider's
+// rules, or the file with whatever the provider adds to it.
+func (g Grant) Source(provider string) string {
+	source := "file"
+	switch {
+	case len(g.Allow) > 0:
+		return provider
+	case len(g.Deny) > 0:
+		source = "file+deny"
+	}
+	// Server tunnels are permitted on top of the file.
+	if len(g.Local)+len(g.Remote) > 0 {
+		source += "+tunnels"
+	}
+	return source
+}
+
 // Provider checks logins. With an error the Grant is empty.
 type Provider interface {
 	Authenticate(context.Context, Request) (Grant, error)
