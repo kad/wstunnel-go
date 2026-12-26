@@ -43,6 +43,24 @@ test-radius: ## Run tests with the radius build tag
 lint-radius: ## Run linter with the radius build tag
 	@golangci-lint run --build-tags radius ./...
 
+.PHONY: build-ldap
+build-ldap: ## Build the binary with LDAP support
+	@echo "Building $(APP_NAME) with LDAP..."
+	@mkdir -p $(BIN_DIR)
+	go build -tags ldap $(GO_BUILD_LDFLAGS) -o $(BIN_DIR)/$(APP_NAME) ./cmd/$(APP_NAME)
+
+.PHONY: vet-ldap
+vet-ldap: ## Run go vet with the ldap build tag
+	go vet -tags ldap ./...
+
+.PHONY: test-ldap
+test-ldap: ## Run tests with the ldap build tag
+	go test -race -tags ldap ./...
+
+.PHONY: lint-ldap
+lint-ldap: ## Run linter with the ldap build tag
+	@golangci-lint run --build-tags ldap ./...
+
 .PHONY: test-interop
 test-interop: build ## Run interoperability tests with original Rust wstunnel
 	@echo "Running interoperability tests..."
@@ -143,6 +161,11 @@ build-caddy: ## Build Caddy with wstunnel-go module
 build-caddy-radius: ## Build Caddy with the wstunnel-go module and RADIUS support
 	@echo "Building Caddy with wstunnel-go module and RADIUS..."
 	cd pkg/caddy && XCADDY_GO_BUILD_FLAGS="-ldflags='$(RADIUS_LDFLAGS)'" xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR) --with github.com/kad/wstunnel-go/pkg/auth/radius
+
+.PHONY: build-caddy-ldap
+build-caddy-ldap: ## Build Caddy with the wstunnel-go module and LDAP support
+	@echo "Building Caddy with wstunnel-go module and LDAP..."
+	cd pkg/caddy && xcaddy build --with github.com/kad/wstunnel-go/pkg/caddy=$(CURDIR)/pkg/caddy --with github.com/kad/wstunnel-go=$(CURDIR) --with github.com/kad/wstunnel-go/pkg/auth/ldap
 
 .PHONY: check-caddy
 check-caddy: build-caddy ## Check if Caddy module is correctly registered

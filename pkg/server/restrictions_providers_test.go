@@ -85,8 +85,8 @@ func TestProvidersRejected(t *testing.T) {
 		"section unlisted": {"fake: {auth: x}\n", "auth_providers"},
 		"unbuilt listed":   {"auth_providers: [radius]\n", "not built"},
 		"unbuilt section":  {"radius: {auth_server: x}\n", "not built"},
-		"unknown name":     {"auth_providers: [ldap]\n", "unknown"},
-		"unknown section":  {"ldap: {}\n", "unknown key"},
+		"unknown name":     {"auth_providers: [oidc]\n", "unknown"},
+		"unknown section":  {"oidc: {}\n", "unknown key"},
 		"bad section key":  {"auth_providers: [fake]\nfake: {auht: x}\n", "unknown key"},
 	}
 	for name, c := range cases {
