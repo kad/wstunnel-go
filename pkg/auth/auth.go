@@ -100,7 +100,7 @@ type Parser func(*yaml.Node) (Parsed, error)
 
 // Optional names the providers that exist but are linked in only on request, so
 // that a binary without one can say so instead of reporting an unknown key.
-var Optional = []string{"radius"}
+var Optional = []string{"ldap", "radius"}
 
 var parsers = map[string]Parser{}
 
