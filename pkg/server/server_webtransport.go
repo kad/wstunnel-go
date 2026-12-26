@@ -61,7 +61,7 @@ func (w *WebTransportServer) authenticate(rw http.ResponseWriter, r *http.Reques
 		if !errors.Is(err, context.Canceled) {
 			slog.Warn("WebTransport authentication failed", "err", err, "path", r.URL.Path, "client", r.RemoteAddr)
 		}
-		writeAuthError(rw, err)
+		writeLoginError(rw, r, err)
 		return "", nil, false
 	}
 	return user, held, true
@@ -152,6 +152,10 @@ func (w *WebTransportServer) Start(bindAddr string, tlsConfig *tls.Config) error
 		// Authenticate before Upgrade, so a rejected client gets no session.
 		user, held, ok := w.authenticate(rw, r)
 		if !ok {
+			return
+		}
+		if isTunnelListRequest(r) {
+			serveTunnelList(rw, r, user, held)
 			return
 		}
 		request := webTransportRequest{

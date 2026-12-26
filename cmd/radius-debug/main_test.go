@@ -48,10 +48,13 @@ func TestRuleFlags(t *testing.T) {
 	app := newApp(func(_ []string, s *radiusdebug.Server) error { got = s; return nil })
 	app.Writer, app.ErrWriter = io.Discard, io.Discard
 	err := app.Run([]string{"radius-debug", "--secret", "s", "--user", "alice:pw", "--vendor-id", "42",
-		"--allow", "alice=tunnel tcp *:22,23", "--allow", "alice=reverse unix /a=b", "--deny", "alice=tunnel tun"})
+		"--allow", "alice=tunnel tcp *:22,23", "--allow", "alice=reverse unix /a=b", "--deny", "alice=tunnel tun",
+		"--tunnel-local", "alice=socks5://1080", "--tunnel-remote", "alice=tcp://2222:localhost:22"})
 	if err != nil || got.VendorID != 42 ||
 		!slices.Equal(got.Allow["alice"], []string{"tunnel tcp *:22,23", "reverse unix /a=b"}) ||
-		!slices.Equal(got.Deny["alice"], []string{"tunnel tun"}) {
+		!slices.Equal(got.Deny["alice"], []string{"tunnel tun"}) ||
+		!slices.Equal(got.Local["alice"], []string{"socks5://1080"}) ||
+		!slices.Equal(got.Remote["alice"], []string{"tcp://2222:localhost:22"}) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 	for _, args := range [][]string{
@@ -59,6 +62,8 @@ func TestRuleFlags(t *testing.T) {
 		{"--user", "a:p", "--deny", "bob=tunnel tun"}, // not a user
 		{"--user", "a:p", "--allow", "a="},            // no rule
 		{"--vendor-id", "16777216"},                   // too big
+		{"--tunnel-local", "bob=socks5://1"},
+		{"--tunnel-remote", "a"},
 	} {
 		if err := app.Run(append([]string{"radius-debug", "--secret", "s"}, args...)); err == nil {
 			t.Errorf("%q was accepted", args)

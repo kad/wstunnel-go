@@ -241,7 +241,7 @@ func TestAccessAcceptRules(t *testing.T) {
 			vsa(ours, sub(1, "first")),
 			vsa(9, sub(1, "another vendor")),
 			vsa(ours, sub(2, "no"), sub(1, "second")), // packed into one attribute
-			vsa(ours, sub(3, "tunnel"), sub(4, "tunnel")),
+			vsa(ours, sub(3, "tunnel"), sub(4, "tunnel2")),
 		},
 		"none":      nil,
 		"other":     {vsa(9, sub(1, "x"))},
@@ -259,7 +259,8 @@ func TestAccessAcceptRules(t *testing.T) {
 	}
 
 	got, err := login(authSection(addr), "rules")
-	if err != nil || !slices.Equal(got.Allow, []string{"first", "second"}) || !slices.Equal(got.Deny, []string{"no"}) {
+	if err != nil || !slices.Equal(got.Allow, []string{"first", "second"}) || !slices.Equal(got.Deny, []string{"no"}) ||
+		!slices.Equal(got.Local, []string{"tunnel"}) || !slices.Equal(got.Remote, []string{"tunnel2"}) {
 		t.Fatalf("rules = %+v, %v", got, err)
 	}
 	for _, password := range []string{"none", "other"} {
@@ -282,9 +283,12 @@ func TestAccessAcceptRules(t *testing.T) {
 func TestAccessAcceptLogsWhoJudges(t *testing.T) {
 	const ours = 16080443
 	replies := map[string][][]byte{
-		"allow": {vsa(ours, sub(1, "a"), sub(2, "d"))},
-		"deny":  {vsa(ours, sub(2, "d"))},
-		"other": {vsa(9, sub(1, "x"))},
+		"allow":       {vsa(ours, sub(1, "a"), sub(2, "d"))},
+		"deny":        {vsa(ours, sub(2, "d"))},
+		"other":       {vsa(9, sub(1, "x"))},
+		"tunnels":     {vsa(ours, sub(3, "l"))},
+		"deny+tunnel": {vsa(ours, sub(2, "d"), sub(4, "r"))},
+		"all":         {vsa(ours, sub(1, "a"), sub(3, "l"))},
 	}
 	addr := fakeServer(t, func(w lradius.ResponseWriter, r *lradius.Request) {
 		reply(w, r, lradius.CodeAccessAccept, "", replies[rfc2865.UserPassword_GetString(r.Packet)]...)
@@ -296,9 +300,12 @@ func TestAccessAcceptLogsWhoJudges(t *testing.T) {
 	defer slog.SetDefault(previous)
 
 	for password, want := range map[string]string{
-		"allow": "rules=radius allow=1 deny=1",
-		"deny":  "rules=file+deny allow=0 deny=1",
-		"other": "rules=file allow=0 deny=0 vendor_ids=[9]",
+		"allow":       "rules=radius allow=1 deny=1 local=0 remote=0",
+		"deny":        "rules=file+deny allow=0 deny=1 local=0 remote=0",
+		"other":       "rules=file allow=0 deny=0 local=0 remote=0 vendor_ids=[9]",
+		"tunnels":     "rules=file+tunnels allow=0 deny=0 local=1 remote=0",
+		"deny+tunnel": "rules=file+deny+tunnels allow=0 deny=1 local=0 remote=1",
+		"all":         "rules=radius allow=1 deny=0 local=1 remote=0",
 	} {
 		out.Reset()
 		if _, err := b.Authenticate(context.Background(), auth.Request{User: "alice", Secret: password}); err != nil {

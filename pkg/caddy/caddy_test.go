@@ -432,3 +432,21 @@ func provisioned(t *testing.T, w *Wstunnel) *Wstunnel {
 	t.Cleanup(func() { _ = w.Cleanup() })
 	return w
 }
+
+// The client's tunnel list request is neither an upgrade nor a POST.
+func TestTunnelListRequestReachesWstunnel(t *testing.T) {
+	_, srv := newTunHandler(t, nil)
+	r, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set(protocol.TunnelListHeader, "1")
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(protocol.TunnelListHeader) != "1" {
+		t.Fatalf("status %d, headers %v", resp.StatusCode, resp.Header)
+	}
+}

@@ -25,12 +25,15 @@ var grantTransports = []struct{ name, scheme, mode string }{
 
 // grantClient is a client of a server whose provider answers every login with
 // rules; the restrictions file allows everything.
-func grantClient(t *testing.T, scheme, mode string, rules auth.Grant) *client.Client {
+func grantClient(t *testing.T, scheme, mode string, rules auth.Grant, configure ...func(*Server)) *client.Client {
 	t.Helper()
 	_, url := accountingServer(t, scheme, mode, &fakeAccounter{}, func(s *Server) {
 		s.rules.providers = []namedProvider{{name: "fake", listed: true}}
 		s.rules.backends = []auth.Provider{&recordingProvider{grant: rules}}
 		s.rules.Restrictions[0].Match[0] = MatchConfig{Any: true}
+		for _, f := range configure {
+			f(s)
+		}
 	})
 	return client.NewClient(client.Config{
 		ServerURL: url, PathPrefix: "v1", WebsocketProtocol: mode,
@@ -246,5 +249,26 @@ func TestGrantEnforceRulesChangeBetweenTunnels(t *testing.T) {
 				t.Error("a tunnel opened after the change kept the old rules")
 			}
 		})
+	}
+}
+
+// A server tunnel is permitted where the file allows nothing, and only it.
+func TestGrantEnforceProvisioned(t *testing.T) {
+	for _, tr := range grantTransports {
+		for _, network := range []string{"tcp", "udp"} {
+			t.Run(tr.name+"/"+network, func(t *testing.T) {
+				given, _ := countingEcho(t)
+				other, reached := countingEcho(t)
+				c := grantClient(t, tr.scheme, tr.mode,
+					auth.Grant{Local: []string{network + "://1:127.0.0.1:" + itoa(given)}},
+					func(s *Server) { s.rules.Restrictions = nil })
+				if !echoes(t, c, network, "127.0.0.1", given) {
+					t.Error("the server's tunnel carries nothing")
+				}
+				if echoes(t, c, network, "127.0.0.1", other) || reached.Load() != 0 {
+					t.Errorf("another destination was reached %d times", reached.Load())
+				}
+			})
+		}
 	}
 }

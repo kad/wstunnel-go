@@ -206,3 +206,13 @@ func NewDuration(d time.Duration) *Duration {
 func (d *Duration) ToTimeDuration() time.Duration {
 	return time.Duration(d.Secs)*time.Second + time.Duration(d.Nanos)*time.Nanosecond
 }
+
+// TunnelListHeader marks a client's GET for the tunnels its login adds, and the
+// server's reply to it.
+const TunnelListHeader = "X-Wstunnel-Tunnel-List"
+
+// TunnelList is that reply: tunnels as -L and -R take them.
+type TunnelList struct {
+	Local  []string `json:"local"`
+	Remote []string `json:"remote"`
+}

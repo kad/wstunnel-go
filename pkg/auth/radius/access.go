@@ -89,8 +89,10 @@ func (b *backend) grant(user string, reply *radius.Packet) (auth.Grant, error) {
 				g.Allow = append(g.Allow, value)
 			case wstvsa.Deny:
 				g.Deny = append(g.Deny, value)
-			case wstvsa.TunnelLocal, wstvsa.TunnelRemote:
-				slog.Warn("RADIUS tunnel attributes are not supported yet", "user", user)
+			case wstvsa.TunnelLocal:
+				g.Local = append(g.Local, value)
+			case wstvsa.TunnelRemote:
+				g.Remote = append(g.Remote, value)
 			default:
 				return refused(user, fmt.Sprintf("unknown vendor attribute %d", subs[0]))
 			}
@@ -105,7 +107,11 @@ func (b *backend) grant(user string, reply *radius.Packet) (auth.Grant, error) {
 	case len(g.Deny) > 0:
 		source = "file+deny"
 	}
-	log := slog.With("user", user, "rules", source, "allow", len(g.Allow), "deny", len(g.Deny))
+	// Server tunnels are permitted on top of the file; WST-Allow says it all.
+	if len(g.Allow) == 0 && len(g.Local)+len(g.Remote) > 0 {
+		source += "+tunnels"
+	}
+	log := slog.With("user", user, "rules", source, "allow", len(g.Allow), "deny", len(g.Deny), "local", len(g.Local), "remote", len(g.Remote))
 	if !ours && len(others) > 0 {
 		// The usual sign of a vendor ID that differs from the RADIUS server's.
 		log = log.With("vendor_ids", others)

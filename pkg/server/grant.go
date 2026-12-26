@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"path"
 	"slices"
@@ -10,12 +11,19 @@ import (
 	"strings"
 
 	"github.com/kad/wstunnel-go/internal/tunnelspec"
+	"github.com/kad/wstunnel-go/pkg/auth"
 	"github.com/kad/wstunnel-go/pkg/protocol"
 )
 
-// grant is what a login is held to beyond the restrictions file: the WST-Allow
-// and WST-Deny rules of its provider. A nil grant changes nothing.
-type grant struct{ allow, deny []grantRule }
+// grant is what a login has beyond the restrictions file: the rules and server
+// tunnels of its provider. A nil grant changes nothing.
+type grant struct {
+	allow, deny []grantRule
+	// added holds what each server tunnel permits, compared as written.
+	added []grantRule
+	// local and remote are the server tunnels themselves, for the client.
+	local, remote []string
+}
 
 // grantRule is one parsed rule. Exactly one of any, prefix, name, suffix and
 // path says what it matches, except for "tunnel tun", which needs none.
@@ -33,10 +41,10 @@ type grantRule struct {
 	pathPrefix bool
 }
 
-// parseGrant reads the rules. Any it cannot read is an error: dropping one could
-// widen what was written.
-func parseGrant(allow, deny []string) (*grant, error) {
-	if len(allow)+len(deny) == 0 {
+// parseGrant reads the rules and server tunnels. Any it cannot read is an error:
+// dropping one could widen what was written.
+func parseGrant(a auth.Grant) (*grant, error) {
+	if len(a.Allow)+len(a.Deny)+len(a.Local)+len(a.Remote) == 0 {
 		return nil, nil
 	}
 	g := &grant{}
@@ -44,7 +52,7 @@ func parseGrant(allow, deny []string) (*grant, error) {
 		attr  string
 		rules []string
 		into  *[]grantRule
-	}{{"WST-Allow", allow, &g.allow}, {"WST-Deny", deny, &g.deny}} {
+	}{{"WST-Allow", a.Allow, &g.allow}, {"WST-Deny", a.Deny, &g.deny}} {
 		for _, text := range list.rules {
 			r, err := parseGrantRule(text)
 			if err != nil {
@@ -53,7 +61,66 @@ func parseGrant(allow, deny []string) (*grant, error) {
 			*list.into = append(*list.into, r)
 		}
 	}
+	for _, list := range []struct {
+		attr    string
+		values  []string
+		reverse bool
+		into    *[]string
+	}{{"WST-Tunnel-Local", a.Local, false, &g.local}, {"WST-Tunnel-Remote", a.Remote, true, &g.remote}} {
+		for _, value := range list.values {
+			t, err := tunnelspec.ParseServer(value, list.reverse)
+			if err != nil {
+				// The value may hold a password, so it is not quoted.
+				return nil, fmt.Errorf("%s: %w", list.attr, err)
+			}
+			if slices.Contains(*list.into, value) {
+				continue
+			}
+			*list.into = append(*list.into, value)
+			if r, ok := permission(t, list.reverse); ok {
+				g.added = append(g.added, r)
+			}
+		}
+	}
 	return g, nil
+}
+
+// permission is what a server tunnel needs on the server: the destination of a
+// local tcp or udp one, the listener of a remote one. A local socks5 or http
+// tunnel names no destination, and so permits nothing.
+func permission(t *protocol.LocalToRemote, reverse bool) (grantRule, bool) {
+	_, proto := claimProtocol(t.Protocol)
+	host, port := t.Remote, t.Port
+	switch {
+	case reverse:
+		h, ps, err := net.SplitHostPort(t.Local)
+		n, perr := strconv.ParseUint(ps, 10, 16)
+		if err != nil || perr != nil {
+			return grantRule{}, false
+		}
+		host, port = h, uint16(n)
+	case t.Protocol.Tcp == nil && t.Protocol.Udp == nil:
+		return grantRule{}, false
+	}
+	r := grantRule{reverse: reverse, proto: proto, name: hostName(host), ports: []PortRange{{Min: port, Max: port}}}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		r.name, r.prefix = "", netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen())
+	}
+	return r, true
+}
+
+// provisions reports whether a server tunnel permits the requested one. Deny
+// rules win over it.
+func (g *grant) provisions(claims *protocol.JwtTunnelConfig) bool {
+	// A zone picks an interface, which no server tunnel does.
+	if g == nil || g.denies(claims) || strings.Contains(claims.Remote, "%") {
+		return false
+	}
+	reverse, proto := claimProtocol(claims.Protocol)
+	ip, name := destination(claims.Remote)
+	return slices.ContainsFunc(g.added, func(r grantRule) bool {
+		return r.reverse == reverse && r.proto == proto && r.hasPort(claims.Port) && r.matches(ip, name)
+	})
 }
 
 func parseGrantRule(text string) (grantRule, error) {
@@ -252,6 +319,35 @@ func (g *grant) allows(claims *protocol.JwtTunnelConfig) (allowed, decides bool)
 	}
 	same := func(r grantRule) bool { return r.reverse == reverse && r.proto == proto }
 
+	if g.denies(claims) {
+		return false, true
+	}
+	if len(g.allow) == 0 {
+		return false, false
+	}
+	return slices.ContainsFunc(g.allow, func(r grantRule) bool {
+		switch {
+		case !same(r):
+			return false
+		case proto == "tun":
+			return true
+		case proto == "unix":
+			return path.IsAbs(socket) && r.hasPath(socket)
+		}
+		return r.hasPort(claims.Port) && r.matches(ip, name)
+	}), true
+}
+
+// denies reports whether a deny rule covers a requested tunnel.
+func (g *grant) denies(claims *protocol.JwtTunnelConfig) bool {
+	reverse, proto := claimProtocol(claims.Protocol)
+	ip, name := destination(claims.Remote)
+	var socket string
+	if claims.Protocol.ReverseUnix != nil {
+		socket = reverseUnixPath(claims)
+	}
+	same := func(r grantRule) bool { return r.reverse == reverse && r.proto == proto }
+
 	for _, r := range g.deny {
 		if !same(r) {
 			continue
@@ -272,23 +368,10 @@ func (g *grant) allows(claims *protocol.JwtTunnelConfig) (allowed, decides bool)
 				(!ip.IsValid() || ip.IsUnspecified() || r.covers(ip, name))
 		}
 		if denied {
-			return false, true
-		}
-	}
-	if len(g.allow) == 0 {
-		return false, false
-	}
-	return slices.ContainsFunc(g.allow, func(r grantRule) bool {
-		switch {
-		case !same(r):
-			return false
-		case proto == "tun":
 			return true
-		case proto == "unix":
-			return path.IsAbs(socket) && r.hasPath(socket)
 		}
-		return r.hasPort(claims.Port) && r.matches(ip, name)
-	}), true
+	}
+	return false
 }
 
 func (r *grantRule) hasPath(socket string) bool {

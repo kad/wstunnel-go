@@ -30,7 +30,9 @@ type Server struct {
 	// Allow and Deny are the WST-Allow and WST-Deny rules sent with a user's
 	// Access-Accept, under VendorID, or the built-in one if it is 0.
 	Allow, Deny map[string][]string
-	VendorID    uint32
+	// Local and Remote are sent as WST-Tunnel-Local and WST-Tunnel-Remote.
+	Local, Remote map[string][]string
+	VendorID      uint32
 	// Seen, if set, is called with each request that was answered, before the
 	// answer is sent.
 	Seen func(*radius.Packet)
@@ -127,7 +129,8 @@ func (s *Server) addRules(reply *radius.Packet, user string) error {
 	for _, list := range []struct {
 		typ   byte
 		rules []string
-	}{{wstvsa.Allow, s.Allow[user]}, {wstvsa.Deny, s.Deny[user]}} {
+	}{{wstvsa.Allow, s.Allow[user]}, {wstvsa.Deny, s.Deny[user]},
+		{wstvsa.TunnelLocal, s.Local[user]}, {wstvsa.TunnelRemote, s.Remote[user]}} {
 		for _, rule := range list.rules {
 			// 253 octets hold the vendor ID, the two sub-attribute octets and the text.
 			if len(rule) > 247 {
