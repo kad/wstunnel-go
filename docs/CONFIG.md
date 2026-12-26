@@ -346,6 +346,7 @@ radius:
   nas_identifier: gateway-1                # default "wstunnel"
   timeout: 3s                              # for one login or accounting record, resends included
   retries: 2                               # resends within the timeout, 0 to 10
+  vendor_id: 16080443                      # of the per-user rule attributes, see RADIUS.md
 
 users:
   - name: admin
@@ -383,6 +384,10 @@ Point the `radius:` section at it (`auth_server: "127.0.0.1:1812"`, `acct_server
 - Anchor `User` patterns (`^alice$`). With RADIUS the server decides which names exist, and `alice` also matches `alice@other`. It may also accept variants such as a different case or a trailing space as the same person.
 - Response times, and `503` while RADIUS is down, can show a caller which names are defined locally.
 - RADIUS PAP carries at most 128 bytes of password, so a longer password or token is rejected.
+
+#### Per-user rules
+
+RADIUS can also say what each user may do, with `WST-Allow` and `WST-Deny` attributes. A user with a `WST-Allow` is not judged by the `restrictions` below. See [RADIUS.md](RADIUS.md), which includes the FreeRADIUS dictionary and setup.
 
 #### Accounting
 

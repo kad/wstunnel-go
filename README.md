@@ -246,7 +246,7 @@ wstunnel-go server --tls-certificate cert.pem --tls-private-key key.pem --tls-cl
 
 `wstunnel-go` can be configured via command-line flags, environment variables, or a YAML configuration file.
 
-For a comprehensive YAML guide with annotated client/server examples and option descriptions, see [`docs/CONFIG.md`](docs/CONFIG.md).
+For a comprehensive YAML guide with annotated client/server examples and option descriptions, see [`docs/CONFIG.md`](docs/CONFIG.md). Per-user rules from RADIUS, with the FreeRADIUS dictionary, are in [`docs/RADIUS.md`](docs/RADIUS.md).
 
 ### CLI Flags
 
