@@ -212,15 +212,20 @@ func tunFlowAllowed(rule *RestrictionConfig, f tun.Flow) bool {
 // An address denied only because it embeds a denied IPv4 address (NAT64, 6to4,
 // IPv4-compatible) is contained by no denied prefix, so no CIDR can lift it.
 func (at *AllowTunnelConfig) namesExplicitly(ip netip.Addr) bool {
-	for _, d := range tunDeniedPrefixes {
-		if !d.Contains(ip) {
-			continue
+	for _, c := range at.CIDR {
+		if p, ok := ipNetPrefix(c.IPNet); ok && liftsDeny(p, ip) {
+			return true
 		}
-		for _, c := range at.CIDR {
-			p, ok := ipNetPrefix(c.IPNet)
-			if ok && d.Contains(p.Addr()) && p.Bits() >= d.Bits() && p.Contains(ip) {
-				return true
-			}
+	}
+	return false
+}
+
+// liftsDeny reports whether p contains ip and lies entirely inside a denied
+// prefix that contains it too.
+func liftsDeny(p netip.Prefix, ip netip.Addr) bool {
+	for _, d := range tunDeniedPrefixes {
+		if d.Contains(ip) && d.Contains(p.Addr()) && p.Bits() >= d.Bits() && p.Contains(ip) {
+			return true
 		}
 	}
 	return false
