@@ -362,7 +362,7 @@ func (art *AllowReverseTunnelConfig) Allows(claims *protocol.JwtTunnelConfig) bo
 
 	// Unix path
 	if claims.Protocol.ReverseUnix != nil {
-		if art.UnixPath != nil && !art.UnixPath.MatchString(claims.Protocol.ReverseUnix.Path) {
+		if art.UnixPath != nil && !art.UnixPath.MatchString(reverseUnixPath(claims)) {
 			return false
 		}
 		return true

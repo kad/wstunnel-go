@@ -567,16 +567,22 @@ func (m *ReverseTunnelManager) acquireWaitingConnUntil(tl *tunnelListener, cance
 	}
 }
 
+// reverseUnixPath is the socket the server listens on for a ReverseUnix claim.
+// The rules judge the same path: Path is the client's own in the Go client.
+func reverseUnixPath(claims *protocol.JwtTunnelConfig) string {
+	if claims.Remote != "" {
+		return claims.Remote
+	}
+	return claims.Protocol.ReverseUnix.Path
+}
+
 func (m *ReverseTunnelManager) getOrCreateListener(claims *protocol.JwtTunnelConfig) (*tunnelListener, string, error) {
 	var bindAddr string
 	var isUnix bool
 	var network string
 
 	if claims.Protocol.ReverseUnix != nil {
-		bindAddr = claims.Remote
-		if bindAddr == "" {
-			bindAddr = claims.Protocol.ReverseUnix.Path
-		}
+		bindAddr = reverseUnixPath(claims)
 		isUnix = true
 		network = "unix"
 	} else if claims.Protocol.ReverseUdp != nil {
