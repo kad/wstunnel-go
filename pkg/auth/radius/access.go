@@ -99,19 +99,7 @@ func (b *backend) grant(user string, reply *radius.Packet) (auth.Grant, error) {
 			subs = subs[subs[1]:]
 		}
 	}
-	// Who says what the user may do; denies of RADIUS apply on top of the file.
-	source := "file"
-	switch {
-	case len(g.Allow) > 0:
-		source = "radius"
-	case len(g.Deny) > 0:
-		source = "file+deny"
-	}
-	// Server tunnels are permitted on top of the file; WST-Allow says it all.
-	if len(g.Allow) == 0 && len(g.Local)+len(g.Remote) > 0 {
-		source += "+tunnels"
-	}
-	log := slog.With("user", user, "rules", source, "allow", len(g.Allow), "deny", len(g.Deny), "local", len(g.Local), "remote", len(g.Remote))
+	log := slog.With("user", user, "rules", g.Source("radius"), "allow", len(g.Allow), "deny", len(g.Deny), "local", len(g.Local), "remote", len(g.Remote))
 	if !ours && len(others) > 0 {
 		// The usual sign of a vendor ID that differs from the RADIUS server's.
 		log = log.With("vendor_ids", others)

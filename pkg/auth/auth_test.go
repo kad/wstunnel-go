@@ -27,3 +27,18 @@ func TestRegisterLookup(t *testing.T) {
 	}()
 	Register("registry-test", nil)
 }
+
+func TestGrantSource(t *testing.T) {
+	r := []string{"x"}
+	for want, g := range map[string]Grant{
+		"file":              {},
+		"file+deny":         {Deny: r},
+		"file+tunnels":      {Local: r},
+		"file+deny+tunnels": {Deny: r, Remote: r},
+		"ldap":              {Allow: r, Local: r},
+	} {
+		if got := g.Source("ldap"); got != want {
+			t.Errorf("%+v: Source = %q, want %q", g, got, want)
+		}
+	}
+}
