@@ -43,7 +43,7 @@ type radiusServer struct {
 // the requests it answered.
 func startRadius(t *testing.T) *radiusServer { return startRadiusWith(t, nil) }
 
-func startRadiusWith(t *testing.T, allow map[string][]string) *radiusServer {
+func startRadiusWith(t *testing.T, allow map[string][]string, configure ...func(*radiusdebug.Server)) *radiusServer {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -65,6 +65,9 @@ func startRadiusWith(t *testing.T, allow map[string][]string) *radiusServer {
 				s.acct = append(s.acct, p)
 			}
 		},
+	}
+	for _, f := range configure {
+		f(srv)
 	}
 	go func() { _ = srv.Serve(pc) }()
 	return s
@@ -392,4 +395,85 @@ func TestRadiusCaddyReloadThenStop(t *testing.T) {
 	if cause := rfc2866.AcctTerminateCause_Get(stop); cause != rfc2866.AcctTerminateCause_Value_AdminReboot {
 		t.Errorf("cause = %v", cause)
 	}
+}
+
+// A client that opts in gets the tunnels its login adds; the permission for them
+// comes with them.
+func TestRadiusServerTunnels(t *testing.T) {
+	bin := radiusBinary(t)
+	for _, server := range []string{"ws", "http", "caddy"} {
+		t.Run(server, func(t *testing.T) {
+			target, local, reverse, port := echoPort(t), freePort(t), freePort(t), freePort(t)
+			rs := startRadiusWith(t, map[string][]string{"alice": {"tunnel tcp 127.0.0.1:1"}}, func(s *radiusdebug.Server) {
+				s.Local = map[string][]string{"alice": {fmt.Sprintf("tcp://127.0.0.1:%d:127.0.0.1:%d", local, target)}}
+				s.Remote = map[string][]string{"alice": {fmt.Sprintf("tcp://127.0.0.1:%d:127.0.0.1:%d", reverse, target)}}
+			})
+			scheme := server
+			if server == "caddy" {
+				scheme = "ws"
+				startRadiusCaddy(t, port, rs.restrictions(t))
+			} else {
+				startDaemon(t, bin, "server", "--restrict-config", rs.restrictions(t), fmt.Sprintf("%s://127.0.0.1:%d", server, port))
+			}
+			if err := waitForPort("127.0.0.1", port, 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			client := []string{"client", "--http-upgrade-path-prefix", "v1", "--http-upgrade-credentials", basic("alice", "alice-pw")}
+			url := fmt.Sprintf("%s://127.0.0.1:%d", scheme, port)
+
+			out, err := exec.Command(bin, append(client, url)...).CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("no tunnels specified")) {
+				t.Errorf("without the flag: %v\n%s", err, out)
+			}
+
+			startDaemon(t, bin, append(client, "--accept-server-tunnels", url)...)
+			if !echoes(dialRetry(t, local)) {
+				t.Error("the server's local tunnel carries nothing")
+			}
+			if !echoes(dialRetry(t, reverse)) {
+				t.Error("the server's reverse tunnel carries nothing")
+			}
+		})
+	}
+}
+
+// The Rust client knows nothing of server tunnels, and works as before.
+func TestRadiusServerTunnelsRustClient(t *testing.T) {
+	rust, err := exec.LookPath("wstunnel")
+	if err != nil {
+		t.Skip("no Rust wstunnel on PATH")
+	}
+	bin := radiusBinary(t)
+	target, local, port := echoPort(t), freePort(t), freePort(t)
+	rs := startRadiusWith(t, nil, func(s *radiusdebug.Server) {
+		s.Local = map[string][]string{"alice": {"socks5://127.0.0.1:1"}}
+	})
+	url := fmt.Sprintf("ws://127.0.0.1:%d", port)
+	startDaemon(t, bin, "server", "--restrict-config", rs.restrictions(t), url)
+	if err := waitForPort("127.0.0.1", port, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	startDaemon(t, rust, "client", "--http-upgrade-path-prefix", "v1", "--http-upgrade-credentials", "alice:alice-pw",
+		"-L", fmt.Sprintf("tcp://127.0.0.1:%d:127.0.0.1:%d", local, target), url)
+	if !echoes(dialRetry(t, local)) {
+		t.Error("the Rust client's own tunnel carries nothing")
+	}
+}
+
+// startRadiusCaddy runs Caddy with the module and RADIUS on port, or skips.
+func startRadiusCaddy(t *testing.T, port int, rules string) {
+	t.Helper()
+	caddy := caddyBinary()
+	if caddy == "" {
+		t.Skip("no Caddy with the wstunnel module: run 'make build-caddy-radius' or set " + tunCaddyEnv)
+	}
+	if info, err := exec.Command("go", "version", "-m", caddy).Output(); err != nil || !bytes.Contains(info, []byte("layeh.com/radius")) {
+		t.Skip("Caddy was built without RADIUS: run 'make build-caddy-radius'")
+	}
+	path := filepath.Join(t.TempDir(), "Caddyfile")
+	content := fmt.Sprintf("{\n\tadmin off\n\tauto_https off\n}\n\nhttp://127.0.0.1:%d {\n\twstunnel {\n\t\trestrict_config %s\n\t}\n}\n", port, rules)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startDaemon(t, caddy, "run", "--config", path)
 }

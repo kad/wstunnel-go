@@ -56,6 +56,7 @@ type Config struct {
 	LocalToRemote                          []string          `yaml:"local_to_remote"`
 	RemoteToLocal                          []string          `yaml:"remote_to_local"`
 	WebsocketProtocol                      string            `yaml:"mode"` // "rust" or "ws"
+	AcceptServerTunnels                    bool              `yaml:"accept_server_tunnels"`
 }
 
 type Client struct {
@@ -285,6 +286,35 @@ func (c *Client) connectToWstunnel(ctx context.Context, p protocol.LocalProtocol
 	return conn, resp, nil
 }
 
+// http2Transport speaks HTTP/2, with or without TLS, over the client's own
+// dialing. dialed learns how each dial went.
+func (c *Client) http2Transport(dialed func(error)) *http.Transport {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP2(true)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Transport{
+		Protocols: protocols,
+		// One transport per tunnel, so nothing reuses its connection. Without
+		// this the connection stays open and idle after the tunnel ends, or after
+		// a held request is cancelled, and they pile up on both peers.
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := c.dialTransport(ctx, network, addr)
+			dialed(err)
+			return conn, err
+		},
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// cfg is ignored on purpose: the client's own TLS settings (SNI
+			// override, mTLS material, verification policy) come from Config.
+			// Its ALPN list must still be honoured, otherwise the server
+			// negotiates HTTP/1.1 and never routes to the HTTP/2 handler.
+			conn, err := c.dialTransport(ctx, network, addr, "h2")
+			dialed(err)
+			return conn, err
+		},
+	}
+}
+
 func (c *Client) connectToHttp2(parent context.Context, p protocol.LocalProtocol, remoteHost string, remotePort uint16) (io.ReadWriteCloser, *http.Response, error) {
 	requestID := uuid.New().String()
 	token, err := c.generateJWT(requestID, p, remoteHost, remotePort)
@@ -355,30 +385,7 @@ func (c *Client) connectToHttp2(parent context.Context, p protocol.LocalProtocol
 		req.Header.Set("Authorization", c.Config.HttpUpgradeCredentials)
 	}
 
-	protocols := new(http.Protocols)
-	protocols.SetHTTP2(true)
-	protocols.SetUnencryptedHTTP2(true)
-	tr := &http.Transport{
-		Protocols: protocols,
-		// One transport per tunnel, so nothing reuses its connection. Without
-		// this the connection stays open and idle after the tunnel ends, or after
-		// a held request is cancelled, and they pile up on both peers.
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := c.dialTransport(ctx, network, addr)
-			connected.Store(err == nil)
-			return conn, err
-		},
-		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			// cfg is ignored on purpose: the client's own TLS settings (SNI
-			// override, mTLS material, verification policy) come from Config.
-			// Its ALPN list must still be honoured, otherwise the server
-			// negotiates HTTP/1.1 and never routes to the HTTP/2 handler.
-			conn, err := c.dialTransport(ctx, network, addr, "h2")
-			connected.Store(err == nil)
-			return conn, err
-		},
-	}
+	tr := c.http2Transport(func(err error) { connected.Store(err == nil) })
 	if p.Tun != nil && c.Config.PingFrequency > 0 {
 		// A tun session is long-lived and must notice a peer that vanished
 		// without closing the connection, like the websocket watchdog does:
@@ -634,62 +641,61 @@ func (c *Client) startPipeMode(local net.Conn, ts *tunnelStream, enforce bool) {
 }
 
 func (c *Client) StartTunnel(ltr *protocol.LocalToRemote) {
-	if ltr.Protocol.Stdio != nil {
-		c.runStdioTunnel(ltr)
+	serve, err := c.OpenTunnel(ltr)
+	if err != nil {
+		slog.Error("Failed to listen", "local", ltr.Local, "err", err)
 		return
 	}
-
-	if ltr.Protocol.Udp != nil {
-		c.runUdpTunnel(ltr)
-		return
-	}
-
-	if ltr.Protocol.Socks5 != nil {
-		c.runSocks5Tunnel(ltr)
-		return
-	}
-
-	if ltr.Protocol.HttpProxy != nil {
-		c.runHttpProxyTunnel(ltr)
-		return
-	}
-
-	if ltr.Protocol.Unix != nil {
-		c.runUnixTunnel(ltr)
-		return
-	}
-
-	c.runTcpTunnel(ltr)
+	serve()
 }
 
-func (c *Client) runUnixTunnel(ltr *protocol.LocalToRemote) {
+// OpenTunnel opens the listener of a local tunnel and returns what serves it, so
+// that a caller learns of a taken port.
+func (c *Client) OpenTunnel(ltr *protocol.LocalToRemote) (func(), error) {
+	switch p := ltr.Protocol; {
+	case p.Stdio != nil:
+		return func() { c.runStdioTunnel(ltr) }, nil
+	case p.Udp != nil:
+		return c.openUdpTunnel(ltr)
+	case p.Socks5 != nil:
+		return c.openSocks5Tunnel(ltr)
+	case p.HttpProxy != nil:
+		return c.openHttpProxyTunnel(ltr)
+	case p.Unix != nil:
+		return c.openUnixTunnel(ltr)
+	}
+	return c.openTcpTunnel(ltr)
+}
+
+func (c *Client) openUnixTunnel(ltr *protocol.LocalToRemote) (func(), error) {
 	_ = os.Remove(ltr.Local)
 	listener, err := net.Listen("unix", ltr.Local)
 	if err != nil {
-		slog.Error("Unix: failed to listen", "path", ltr.Local, "err", err)
-		return
+		return nil, err
 	}
-	defer func() { _ = listener.Close() }()
 
-	slog.Info("Unix Listener started", "path", listener.Addr().String(), "server", c.Config.ServerURL)
+	return func() {
+		defer func() { _ = listener.Close() }()
+		slog.Info("Unix Listener started", "path", listener.Addr().String(), "server", c.Config.ServerURL)
 
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			slog.Warn("Unix: failed to accept", "err", err)
-			continue
-		}
-
-		go func(netConn net.Conn) {
-			defer func() { _ = netConn.Close() }()
-			ts := c.connectToTransport(ltr.Protocol, ltr.Remote, ltr.Port)
-			if ts.err != nil {
-				slog.Error("Failed to connect to transport for Unix", "err", ts.err)
-				return
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				slog.Warn("Unix: failed to accept", "err", err)
+				continue
 			}
-			c.startPipe(netConn, ts)
-		}(conn)
-	}
+
+			go func(netConn net.Conn) {
+				defer func() { _ = netConn.Close() }()
+				ts := c.connectToTransport(ltr.Protocol, ltr.Remote, ltr.Port)
+				if ts.err != nil {
+					slog.Error("Failed to connect to transport for Unix", "err", ts.err)
+					return
+				}
+				c.startPipe(netConn, ts)
+			}(conn)
+		}
+	}, nil
 }
 
 func containsSocks5Method(methods []byte, want byte) bool {
@@ -946,110 +952,112 @@ func (c *Client) handleSocks5(conn net.Conn, credentials *protocol.Credentials) 
 	return host, port, replyFunc, nil
 }
 
-func (c *Client) runSocks5Tunnel(ltr *protocol.LocalToRemote) {
+func (c *Client) openSocks5Tunnel(ltr *protocol.LocalToRemote) (func(), error) {
 	listener, err := net.Listen("tcp", ltr.Local)
 	if err != nil {
-		slog.Error("SOCKS5: failed to listen", "local", ltr.Local, "err", err)
-		return
+		return nil, err
 	}
-	defer func() { _ = listener.Close() }()
 
-	slog.Info("SOCKS5 Listener started", "local", listener.Addr().String(), "server", c.Config.ServerURL)
+	return func() {
+		defer func() { _ = listener.Close() }()
+		slog.Info("SOCKS5 Listener started", "local", listener.Addr().String(), "server", c.Config.ServerURL)
 
-	// UDP ASSOCIATE needs a UDP socket at the same address. Without one the
-	// listener still serves CONNECT and refuses UDP ASSOCIATE.
-	var relay net.PacketConn
-	var assoc *protocol.UDPAssociations // limits the relay to authenticated senders when the listener has credentials
-	if ltr.Protocol.Socks5.Credentials != nil {
-		assoc = &protocol.UDPAssociations{}
-	}
-	if pc, err := net.ListenPacket("udp", listener.Addr().String()); err != nil {
-		slog.Warn("SOCKS5: no UDP relay, UDP ASSOCIATE is refused", "local", listener.Addr().String(), "err", err)
-	} else {
-		relay = pc
-		var timeout time.Duration
-		if t := ltr.Protocol.Socks5.Timeout; t != nil {
-			timeout = time.Duration(t.Secs)*time.Second + time.Duration(t.Nanos)
+		// UDP ASSOCIATE needs a UDP socket at the same address. Without one the
+		// listener still serves CONNECT and refuses UDP ASSOCIATE.
+		var relay net.PacketConn
+		var assoc *protocol.UDPAssociations // limits the relay to authenticated senders when the listener has credentials
+		if ltr.Protocol.Socks5.Credentials != nil {
+			assoc = &protocol.UDPAssociations{}
 		}
-		go c.runSocks5UDPRelay(pc, timeout, assoc)
-	}
-
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			slog.Warn("SOCKS5: failed to accept", "err", err)
-			continue
+		if pc, err := net.ListenPacket("udp", listener.Addr().String()); err != nil {
+			slog.Warn("SOCKS5: no UDP relay, UDP ASSOCIATE is refused", "local", listener.Addr().String(), "err", err)
+		} else {
+			relay = pc
+			var timeout time.Duration
+			if t := ltr.Protocol.Socks5.Timeout; t != nil {
+				timeout = time.Duration(t.Secs)*time.Second + time.Duration(t.Nanos)
+			}
+			go c.runSocks5UDPRelay(pc, timeout, assoc)
 		}
 
-		go func(netConn net.Conn) {
-			defer func() { _ = netConn.Close() }()
-			var credentials *protocol.Credentials
-			if ltr.Protocol.Socks5 != nil {
-				credentials = ltr.Protocol.Socks5.Credentials
-			}
-			targetHost, targetPort, replyFunc, err := c.handleSocks5Bounded(netConn, credentials)
-			if errors.Is(err, errSocks5UDPAssociate) {
-				if relay == nil {
-					_, _ = netConn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-					return
-				}
-				// The association lasts as long as this connection, and the
-				// sender it names is the one the relay serves if there are
-				// credentials: the handshake above has authenticated it. It is
-				// registered before the reply, since the visitor may send its
-				// first datagram as soon as it has read it.
-				if assoc != nil {
-					release := assoc.Add(protocol.AddrIP(netConn.RemoteAddr()))
-					defer release()
-				}
-				if err := socks5UDPReplyAddr(netConn, relay.LocalAddr()); err != nil {
-					return
-				}
-				_, _ = io.Copy(io.Discard, netConn)
-				return
-			}
+		for {
+			conn, err := listener.Accept()
 			if err != nil {
-				slog.Warn("SOCKS5 handshake failed", "err", err)
-				return
+				slog.Warn("SOCKS5: failed to accept", "err", err)
+				continue
 			}
 
-			// For forward SOCKS5, the server just needs to open a TCP connection to the target
-			tcpProto := protocol.LocalProtocol{Tcp: &protocol.TcpProtocol{ProxyProtocol: false}}
-			ts := c.connectToTransport(tcpProto, targetHost, targetPort)
-			if ts.err != nil {
-				slog.Error("Failed to connect to transport for SOCKS5", "err", ts.err)
-				_ = replyFunc(0x01)
-				return
-			}
-			if err := replyFunc(0x00); err != nil {
-				slog.Warn("Failed to send SOCKS5 reply", "err", err)
-				ts.Close()
-				return
-			}
-			c.startPipe(netConn, ts)
-		}(conn)
-	}
+			go func(netConn net.Conn) {
+				defer func() { _ = netConn.Close() }()
+				var credentials *protocol.Credentials
+				if ltr.Protocol.Socks5 != nil {
+					credentials = ltr.Protocol.Socks5.Credentials
+				}
+				targetHost, targetPort, replyFunc, err := c.handleSocks5Bounded(netConn, credentials)
+				if errors.Is(err, errSocks5UDPAssociate) {
+					if relay == nil {
+						_, _ = netConn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+						return
+					}
+					// The association lasts as long as this connection, and the
+					// sender it names is the one the relay serves if there are
+					// credentials: the handshake above has authenticated it. It is
+					// registered before the reply, since the visitor may send its
+					// first datagram as soon as it has read it.
+					if assoc != nil {
+						release := assoc.Add(protocol.AddrIP(netConn.RemoteAddr()))
+						defer release()
+					}
+					if err := socks5UDPReplyAddr(netConn, relay.LocalAddr()); err != nil {
+						return
+					}
+					_, _ = io.Copy(io.Discard, netConn)
+					return
+				}
+				if err != nil {
+					slog.Warn("SOCKS5 handshake failed", "err", err)
+					return
+				}
+
+				// For forward SOCKS5, the server just needs to open a TCP connection to the target
+				tcpProto := protocol.LocalProtocol{Tcp: &protocol.TcpProtocol{ProxyProtocol: false}}
+				ts := c.connectToTransport(tcpProto, targetHost, targetPort)
+				if ts.err != nil {
+					slog.Error("Failed to connect to transport for SOCKS5", "err", ts.err)
+					_ = replyFunc(0x01)
+					return
+				}
+				if err := replyFunc(0x00); err != nil {
+					slog.Warn("Failed to send SOCKS5 reply", "err", err)
+					ts.Close()
+					return
+				}
+				c.startPipe(netConn, ts)
+			}(conn)
+		}
+	}, nil
 }
 
-func (c *Client) runHttpProxyTunnel(ltr *protocol.LocalToRemote) {
+func (c *Client) openHttpProxyTunnel(ltr *protocol.LocalToRemote) (func(), error) {
 	// Simple HTTP CONNECT Proxy
 	listener, err := net.Listen("tcp", ltr.Local)
 	if err != nil {
-		slog.Error("HTTP Proxy: failed to listen", "local", ltr.Local, "err", err)
-		return
+		return nil, err
 	}
-	defer func() { _ = listener.Close() }()
 
-	slog.Info("HTTP Proxy Listener started", "local", listener.Addr().String(), "server", c.Config.ServerURL)
+	return func() {
+		defer func() { _ = listener.Close() }()
+		slog.Info("HTTP Proxy Listener started", "local", listener.Addr().String(), "server", c.Config.ServerURL)
 
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			slog.Warn("HTTP Proxy: failed to accept", "err", err)
-			continue
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				slog.Warn("HTTP Proxy: failed to accept", "err", err)
+				continue
+			}
+			go c.handleHttpProxy(conn, ltr)
 		}
-		go c.handleHttpProxy(conn, ltr)
-	}
+	}, nil
 }
 
 func (c *Client) handleHttpProxy(conn net.Conn, ltr *protocol.LocalToRemote) {
@@ -1365,149 +1373,150 @@ func (c *Client) awaitReverseTrigger(ts *tunnelStream, udp bool) (data []byte, l
 	return nil, false, nil
 }
 
-func (c *Client) runTcpTunnel(ltr *protocol.LocalToRemote) {
+func (c *Client) openTcpTunnel(ltr *protocol.LocalToRemote) (func(), error) {
 	listener, err := net.Listen("tcp", ltr.Local)
 	if err != nil {
-		slog.Error("Failed to listen", "local", ltr.Local, "err", err)
-		return
+		return nil, err
 	}
-	defer func() { _ = listener.Close() }()
 
-	slog.Info("TCP Listener started", "local", listener.Addr().String(), "remote", ltr.Remote, "port", ltr.Port)
+	return func() {
+		defer func() { _ = listener.Close() }()
+		slog.Info("TCP Listener started", "local", listener.Addr().String(), "remote", ltr.Remote, "port", ltr.Port)
 
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			slog.Warn("Failed to accept", "err", err)
-			continue
-		}
-
-		go func(netConn net.Conn) {
-			defer func() { _ = netConn.Close() }()
-			ts := c.connectToTransport(ltr.Protocol, ltr.Remote, ltr.Port)
-			if ts.err != nil {
-				slog.Error("Failed to connect to transport", "err", ts.err)
-				return
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				slog.Warn("Failed to accept", "err", err)
+				continue
 			}
-			c.startPipe(netConn, ts)
-		}(conn)
-	}
+
+			go func(netConn net.Conn) {
+				defer func() { _ = netConn.Close() }()
+				ts := c.connectToTransport(ltr.Protocol, ltr.Remote, ltr.Port)
+				if ts.err != nil {
+					slog.Error("Failed to connect to transport", "err", ts.err)
+					return
+				}
+				c.startPipe(netConn, ts)
+			}(conn)
+		}
+	}, nil
 }
 
-func (c *Client) runUdpTunnel(ltr *protocol.LocalToRemote) {
+func (c *Client) openUdpTunnel(ltr *protocol.LocalToRemote) (func(), error) {
 	addr, err := net.ResolveUDPAddr("udp", ltr.Local)
 	if err != nil {
-		slog.Error("Failed to resolve UDP addr", "local", ltr.Local, "err", err)
-		return
+		return nil, err
 	}
 
 	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
-		slog.Error("Failed to listen on UDP", "local", ltr.Local, "err", err)
-		return
+		return nil, err
 	}
-	defer func() { _ = conn.Close() }()
 
-	slog.Info("UDP Listener started", "local", conn.LocalAddr().String(), "remote", ltr.Remote, "port", ltr.Port)
+	return func() {
+		defer func() { _ = conn.Close() }()
+		slog.Info("UDP Listener started", "local", conn.LocalAddr().String(), "remote", ltr.Remote, "port", ltr.Port)
 
-	clients := make(map[string]*tunnelStream)
-	var mu sync.Mutex
+		clients := make(map[string]*tunnelStream)
+		var mu sync.Mutex
 
-	buf := make([]byte, 64*1024)
-	for {
-		n, srcAddr, err := conn.ReadFromUDP(buf)
-		if err != nil {
-			slog.Warn("UDP Read error", "err", err)
-			continue
-		}
-
-		mu.Lock()
-		ts, ok := clients[srcAddr.String()]
-		if !ok {
-			ts = c.connectToTransport(ltr.Protocol, ltr.Remote, ltr.Port)
-			if ts.err != nil {
-				slog.Error("Failed to connect to transport for UDP", "err", ts.err)
-				mu.Unlock()
+		buf := make([]byte, 64*1024)
+		for {
+			n, srcAddr, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				slog.Warn("UDP Read error", "err", err)
 				continue
 			}
-			clients[srcAddr.String()] = ts
 
-			go func(ts *tunnelStream, dest *net.UDPAddr) {
-				defer func() {
-					mu.Lock()
-					delete(clients, dest.String())
-					mu.Unlock()
-					ts.Close()
-				}()
-
-				if ts.ws != nil {
-					for {
-						messageType, p, err := ts.ws.ReadMessage()
-						if err != nil {
-							return
-						}
-						if messageType == wst.BinaryMessage {
-							_, _ = conn.WriteToUDP(p, dest)
-						}
-					}
-				} else if ts.gorilla != nil {
-					for {
-						messageType, p, err := ts.gorilla.ReadMessage()
-						if err != nil {
-							return
-						}
-						if messageType == websocket.BinaryMessage {
-							_, _ = conn.WriteToUDP(p, dest)
-						}
-					}
-				} else if ts.wt != nil {
-					packetReader, ok := ts.wt.(interface {
-						ReadPacket() ([]byte, error)
-					})
-					if !ok {
-						return
-					}
-					for {
-						packet, err := packetReader.ReadPacket()
-						if err != nil {
-							return
-						}
-						_, _ = conn.WriteToUDP(packet, dest)
-					}
-				} else if ts.h2 != nil {
-					buf := make([]byte, 64*1024)
-					for {
-						n, err := ts.h2.Read(buf)
-						if n > 0 {
-							_, _ = conn.WriteToUDP(buf[:n], dest)
-						}
-						if err != nil {
-							return
-						}
-					}
-				}
-			}(ts, srcAddr)
-		}
-		mu.Unlock()
-
-		if ts.ws != nil {
-			err = ts.ws.WriteMessage(wst.BinaryMessage, buf[:n])
-		} else if ts.gorilla != nil {
-			err = ts.gorilla.WriteMessage(websocket.BinaryMessage, buf[:n])
-		} else if ts.wt != nil {
-			_, err = ts.wt.Write(buf[:n])
-		} else if ts.h2 != nil {
-			_, err = ts.h2.Write(buf[:n])
-		}
-
-		if err != nil {
-			slog.Error("Failed to write to transport for UDP", "err", err)
 			mu.Lock()
-			delete(clients, srcAddr.String())
+			ts, ok := clients[srcAddr.String()]
+			if !ok {
+				ts = c.connectToTransport(ltr.Protocol, ltr.Remote, ltr.Port)
+				if ts.err != nil {
+					slog.Error("Failed to connect to transport for UDP", "err", ts.err)
+					mu.Unlock()
+					continue
+				}
+				clients[srcAddr.String()] = ts
+
+				go func(ts *tunnelStream, dest *net.UDPAddr) {
+					defer func() {
+						mu.Lock()
+						delete(clients, dest.String())
+						mu.Unlock()
+						ts.Close()
+					}()
+
+					if ts.ws != nil {
+						for {
+							messageType, p, err := ts.ws.ReadMessage()
+							if err != nil {
+								return
+							}
+							if messageType == wst.BinaryMessage {
+								_, _ = conn.WriteToUDP(p, dest)
+							}
+						}
+					} else if ts.gorilla != nil {
+						for {
+							messageType, p, err := ts.gorilla.ReadMessage()
+							if err != nil {
+								return
+							}
+							if messageType == websocket.BinaryMessage {
+								_, _ = conn.WriteToUDP(p, dest)
+							}
+						}
+					} else if ts.wt != nil {
+						packetReader, ok := ts.wt.(interface {
+							ReadPacket() ([]byte, error)
+						})
+						if !ok {
+							return
+						}
+						for {
+							packet, err := packetReader.ReadPacket()
+							if err != nil {
+								return
+							}
+							_, _ = conn.WriteToUDP(packet, dest)
+						}
+					} else if ts.h2 != nil {
+						buf := make([]byte, 64*1024)
+						for {
+							n, err := ts.h2.Read(buf)
+							if n > 0 {
+								_, _ = conn.WriteToUDP(buf[:n], dest)
+							}
+							if err != nil {
+								return
+							}
+						}
+					}
+				}(ts, srcAddr)
+			}
 			mu.Unlock()
-			ts.Close()
+
+			if ts.ws != nil {
+				err = ts.ws.WriteMessage(wst.BinaryMessage, buf[:n])
+			} else if ts.gorilla != nil {
+				err = ts.gorilla.WriteMessage(websocket.BinaryMessage, buf[:n])
+			} else if ts.wt != nil {
+				_, err = ts.wt.Write(buf[:n])
+			} else if ts.h2 != nil {
+				_, err = ts.h2.Write(buf[:n])
+			}
+
+			if err != nil {
+				slog.Error("Failed to write to transport for UDP", "err", err)
+				mu.Lock()
+				delete(clients, srcAddr.String())
+				mu.Unlock()
+				ts.Close()
+			}
 		}
-	}
+	}, nil
 }
 
 func (c *Client) runStdioTunnel(ltr *protocol.LocalToRemote) {

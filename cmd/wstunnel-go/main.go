@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
+	"reflect"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +22,7 @@ import (
 
 	"github.com/kad/wstunnel-go/internal/rlimit"
 	"github.com/kad/wstunnel-go/pkg/client"
+	"github.com/kad/wstunnel-go/pkg/protocol"
 	"github.com/kad/wstunnel-go/pkg/server"
 )
 
@@ -125,6 +130,9 @@ func applyClientFlagOverrides(c *cli.Context, config *client.Config, serverURL s
 	}
 	if flagExplicitlySet(c, "local-to-remote") || len(config.LocalToRemote) == 0 {
 		config.LocalToRemote = c.StringSlice("local-to-remote")
+	}
+	if flagExplicitlySet(c, "accept-server-tunnels") {
+		config.AcceptServerTunnels = c.Bool("accept-server-tunnels")
 	}
 	if flagExplicitlySet(c, "remote-to-local") || len(config.RemoteToLocal) == 0 {
 		config.RemoteToLocal = c.StringSlice("remote-to-local")
@@ -273,6 +281,10 @@ func newApp() *cli.App {
 						Name:    "remote-to-local",
 						Aliases: []string{"R"},
 						Usage:   "Remote to local tunnel {tcp,udp,socks5,http,unix}://[BIND:]PORT:HOST:PORT",
+					},
+					&cli.BoolFlag{
+						Name:  "accept-server-tunnels",
+						Usage: "Also open the tunnels the server adds to this login (Go-only; the server decides what listens here and what of your network it reaches)",
 					},
 					&cli.UintFlag{
 						Name:  "socket-so-mark",
@@ -667,6 +679,17 @@ func startClient(c *cli.Context, config *client.Config) error {
 		}
 	}()
 
+	// Asked before anything starts: a refusal or a bad entry then leaves nothing
+	// half open, and a full tunnel has not yet moved the routes.
+	var serverLocal, serverRemote []*protocol.LocalToRemote
+	if config.AcceptServerTunnels {
+		var err error
+		if serverLocal, serverRemote, err = wstClient.ServerTunnels(sigCtx); err != nil {
+			return fmt.Errorf("server tunnels: %w", err)
+		}
+	}
+	var ownLocal, ownRemote []*protocol.LocalToRemote
+
 	for _, arg := range config.LocalToRemote {
 		if client.IsTunArg(arg) {
 			spec, err := client.ParseTunArg(arg)
@@ -684,7 +707,14 @@ func startClient(c *cli.Context, config *client.Config) error {
 		if err != nil {
 			return fmt.Errorf("failed to parse local-to-remote tunnel %s: %w", arg, err)
 		}
-		go wstClient.StartTunnel(ltr)
+		// Listening here, ahead of the server's tunnels, gives our own the port
+		// if the two clash.
+		if serve, err := wstClient.OpenTunnel(ltr); err != nil {
+			slog.Error("Failed to listen", "local", ltr.Local, "err", err)
+		} else {
+			ownLocal = append(ownLocal, ltr)
+			go serve()
+		}
 		hasTunnels = true
 	}
 
@@ -693,11 +723,42 @@ func startClient(c *cli.Context, config *client.Config) error {
 		if err != nil {
 			return fmt.Errorf("failed to parse remote-to-local tunnel %s: %w", arg, err)
 		}
+		ownRemote = append(ownRemote, rtr)
 		go wstClient.StartReverseTunnel(rtr)
 		hasTunnels = true
 	}
 
+	if err := checkReverseClashes(ownRemote, serverRemote); err != nil {
+		return err
+	}
+
+	for _, t := range serverLocal {
+		hasTunnels = true
+		if containsTunnel(ownLocal, t) {
+			slog.Info("Server tunnel is already one of ours", "local", t.Local)
+			continue
+		}
+		serve, err := wstClient.OpenTunnel(t)
+		if err != nil {
+			return fmt.Errorf("server tunnel on %s: %w", t.Local, err)
+		}
+		slog.Info("Server tunnel", "listen", t.Local, "target", net.JoinHostPort(t.Remote, strconv.Itoa(int(t.Port))))
+		go serve()
+	}
+	for _, t := range serverRemote {
+		hasTunnels = true
+		if containsTunnel(ownRemote, t) {
+			slog.Info("Server reverse tunnel is already one of ours", "server_listen", t.Local)
+			continue
+		}
+		slog.Info("Server reverse tunnel", "server_listen", t.Local, "target", net.JoinHostPort(t.Remote, strconv.Itoa(int(t.Port))))
+		go wstClient.StartReverseTunnel(t)
+	}
+
 	if !hasTunnels {
+		if config.AcceptServerTunnels {
+			return fmt.Errorf("no tunnels specified, and the server adds none")
+		}
 		return fmt.Errorf("no tunnels specified. Use -L or -R or config file")
 	}
 
@@ -714,6 +775,30 @@ func startClient(c *cli.Context, config *client.Config) error {
 		slog.Info("Shutting down")
 		return nil
 	}
+}
+
+// checkReverseClashes refuses a server tunnel that listens where another
+// reverse tunnel does with something else to do: the server would share the one
+// listener's visitors between them. udp has a listener of its own.
+func checkReverseClashes(own, server []*protocol.LocalToRemote) error {
+	seen := slices.Clone(own)
+	for _, t := range server {
+		if containsTunnel(seen, t) {
+			continue
+		}
+		if slices.ContainsFunc(seen, func(o *protocol.LocalToRemote) bool {
+			return o.Local == t.Local && (o.Protocol.ReverseUdp != nil) == (t.Protocol.ReverseUdp != nil)
+		}) {
+			return fmt.Errorf("server reverse tunnel on %s: another reverse tunnel listens there", t.Local)
+		}
+		seen = append(seen, t)
+	}
+	return nil
+}
+
+// containsTunnel reports whether t is, once parsed, one of tunnels.
+func containsTunnel(tunnels []*protocol.LocalToRemote, t *protocol.LocalToRemote) bool {
+	return slices.ContainsFunc(tunnels, func(o *protocol.LocalToRemote) bool { return reflect.DeepEqual(o, t) })
 }
 
 // notifyShutdown returns a context that ends on the first SIGINT, SIGTERM or
