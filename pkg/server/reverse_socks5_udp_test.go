@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,9 +15,20 @@ import (
 	"github.com/kad/wstunnel-go/pkg/wst"
 )
 
-func socks5Claims(id string) *protocol.JwtTunnelConfig {
+// socks5Claims asks for a port free for TCP and UDP: with port 0 the UDP relay
+// can find the number the TCP listener got already taken.
+func socks5Claims(t *testing.T, id string) *protocol.JwtTunnelConfig {
+	t.Helper()
+	_, p, err := net.SplitHostPort(freeAddr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.ParseUint(p, 10, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &protocol.JwtTunnelConfig{
-		ID: id, Remote: "127.0.0.1", Port: 0,
+		ID: id, Remote: "127.0.0.1", Port: uint16(port),
 		Protocol: protocol.LocalProtocol{ReverseSocks5: &protocol.ReverseSocks5Protocol{Timeout: &protocol.Duration{Secs: 5}}},
 	}
 }
@@ -28,7 +40,7 @@ func TestReverseSocks5UDPAssociate(t *testing.T) {
 	mgr := NewReverseTunnelManager(0, time.Minute)
 	t.Cleanup(mgr.Close)
 	mgr.withCookieSigner(cookieSigner("test-secret"))
-	tl, _, err := mgr.getOrCreateListener(socks5Claims("socks-udp"))
+	tl, _, err := mgr.getOrCreateListener(socks5Claims(t, "socks-udp"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +130,7 @@ func TestReverseSocks5AssociateRefusedWithoutRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = taken.Close() }()
-	claims := socks5Claims("socks-udp-norelay")
+	claims := socks5Claims(t, "socks-udp-norelay")
 	claims.Port = uint16(taken.LocalAddr().(*net.UDPAddr).Port)
 
 	mgr := NewReverseTunnelManager(0, time.Minute)
@@ -166,7 +178,7 @@ func TestReverseSocks5UDPRelayNeedsAnAssociationWithCredentials(t *testing.T) {
 	mgr := NewReverseTunnelManager(0, time.Minute)
 	t.Cleanup(mgr.Close)
 	mgr.withCookieSigner(cookieSigner("test-secret"))
-	claims := socks5Claims("socks-udp-auth")
+	claims := socks5Claims(t, "socks-udp-auth")
 	claims.Protocol.ReverseSocks5.Credentials = &protocol.Credentials{Username: "admin", Password: "secret"}
 	tl, _, err := mgr.getOrCreateListener(claims)
 	if err != nil {
@@ -263,7 +275,7 @@ func (c *checkingConn) Write(p []byte) (int, error) {
 func TestReverseSocks5AssociationIsRegisteredBeforeTheReply(t *testing.T) {
 	mgr := NewReverseTunnelManager(0, time.Minute)
 	t.Cleanup(mgr.Close)
-	claims := socks5Claims("socks-udp-order")
+	claims := socks5Claims(t, "socks-udp-order")
 	claims.Protocol.ReverseSocks5.Credentials = &protocol.Credentials{Username: "admin", Password: "secret"}
 	tl, _, err := mgr.getOrCreateListener(claims)
 	if err != nil {
